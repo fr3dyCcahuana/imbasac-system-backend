@@ -58,7 +58,7 @@ class TimeActivityPilotTest {
     }
 
     @Test
-    void aRequestCannotReadAnUnassignedTeamMember() {
+    void aRequestCannotReadAnAccountOutsideTheEligibleRoster() {
         TimeActivityRepository store = mock(TimeActivityRepository.class);
         when(store.actor("gestor")).thenReturn(Optional.of(new Actor(1, "gestor", "ADMINISTRATOR", null)));
         when(store.team(1)).thenReturn(List.of(2L));

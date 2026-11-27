@@ -2,6 +2,8 @@ package com.paulfernandosr.possystembackend.timeactivity.application;
 
 import com.paulfernandosr.possystembackend.timeactivity.domain.ActivityIntervals;
 import com.paulfernandosr.possystembackend.timeactivity.domain.TimeActivity.*;
+import com.paulfernandosr.possystembackend.timeactivity.domain.ActivityManagement.Policy;
+import com.paulfernandosr.possystembackend.timeactivity.domain.ActivityManagement.Scope;
 import com.paulfernandosr.possystembackend.timeactivity.domain.port.TimeActivityRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,7 +19,7 @@ import java.util.*;
 
 public class TimeActivityService {
     private static final ZoneId LIMA = ZoneId.of("America/Lima");
-    private static final Set<String> INTERNAL = Set.of("ADMINISTRATOR", "CASHIER", "WHOLESALER", "WAREHOUSE");
+    private static final Set<String> INTERNAL = Set.of("ADMINISTRATOR", "CASHIER", "WHOLESALER", "WAREHOUSE", "CLIENTE");
     private static final Map<String, String> MODULES = Map.ofEntries(
             Map.entry("/time-activity", "VIEW_TIME_SELF"),
             Map.entry("/security/control", "VIEW_SECURITY_CONTROL"), Map.entry("/security/access", "VIEW_SECURITY_AUDIT"),
@@ -45,12 +47,21 @@ public class TimeActivityService {
     private final int idleMinutes;
     private final int policyVersion;
     private final boolean readCommercialResults;
+    private java.util.function.Supplier<Policy> policy;
 
     public TimeActivityService(TimeActivityRepository store, int idleMinutes, int policyVersion, boolean readCommercialResults) {
         this.store = store;
         this.idleMinutes = Math.max(1, Math.min(60, idleMinutes));
         this.policyVersion = Math.max(1, policyVersion);
         this.readCommercialResults = readCommercialResults;
+        this.policy=()->new Policy(this.idleMinutes,this.policyVersion,90,false);
+    }
+
+    public void usePolicy(java.util.function.Supplier<Policy> policy) { this.policy=policy; }
+    public static String modulePermission(String module) { return MODULES.get(module); }
+    public Scope accessScope(Identity identity, Query query) {
+        Window w=window(identity,query);
+        return new Scope(w.subjects(),w.from(),w.until(),w.module(),w.role());
     }
 
     public record Identity(String username, String session, Set<String> permissions) {}
@@ -59,11 +70,16 @@ public class TimeActivityService {
     private record Coverage(boolean sales, boolean proformas) {}
     private record Group(long userId, String username, String role, String module) {}
 
-    @Transactional(readOnly = true, timeout = 3)
+    @Transactional(timeout = 3)
     public Context context(Identity identity) {
         Actor actor = actor(identity);
+        if (actor.enrolledSince() == null) {
+            store.enrollAutomatically(actor.userId(), Instant.now());
+            actor = actor(identity);
+        }
         boolean enrolled = actor.enrolledSince() != null;
-        return new Context(enrolled, enrolled ? contextId(identity) : null, Instant.now(), idleMinutes, policyVersion);
+        Policy p=policy.get();
+        return new Context(enrolled, enrolled ? contextId(identity) : null, Instant.now(), p.idleMinutes(), p.version());
     }
 
     @Transactional(timeout = 4)
@@ -73,7 +89,8 @@ public class TimeActivityService {
         if (actor.enrolledSince() == null || !contextId(identity).equals(batch.contextId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         }
-        if (!Objects.equals(batch.policyVersion(), policyVersion)) {
+        Policy p=policy.get();
+        if (!Objects.equals(batch.policyVersion(), p.version())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "La política de medición cambió.");
         }
         var observations = batch.observations();
@@ -88,7 +105,7 @@ public class TimeActivityService {
                     || (o.lastInteraction() != null && (o.lastInteraction() < actor.enrolledSince().toEpochMilli()
                     || o.lastInteraction() > o.start()))) invalidBatch();
             try {
-                if (store.save(actor, o, idleMinutes, policyVersion)) accepted++;
+                if (store.save(actor, o, p.idleMinutes(), p.version())) accepted++;
             } catch (IllegalArgumentException conflict) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "La observación ya fue recibida con otro contenido.");
             }
@@ -126,6 +143,42 @@ public class TimeActivityService {
         Long confirmed = w.subjects().isEmpty() ? null
                 : store.resultCount(w.subjects(), w.from(), w.until(), c.sales(), c.proformas());
         return new Summary(rows, confirmed);
+    }
+
+    @Transactional(readOnly = true, timeout = 5)
+    public Overview overview(Identity identity, Query query) {
+        Window w = window(identity, query);
+        var selected = slices(w);
+        var counts = store.operationCounts(w.subjects(),w.from(),w.until(),w.module(),w.role()).stream()
+                .collect(java.util.stream.Collectors.toMap(OperationCount::userId,c->c));
+        List<Row> rows = new ArrayList<>();
+        List<PersonActivity> people = new ArrayList<>();
+        long[][] hours = new long[24][3];
+        for (Person person : store.people(w.subjects())) {
+            if (w.role()!=null && !w.role().equals(person.role())) continue;
+            long[] totals = new long[3]; Long first = null, last = null;
+            Map<String,long[]> modules = new LinkedHashMap<>();
+            for (Slice slice : selected.getOrDefault(person.userId(),List.of())) {
+                Segment source = slice.source(); Interval interval = slice.interval();
+                if ((w.module()!=null && !w.module().equals(source.module())) || (w.role()!=null && !w.role().equals(source.role()))) continue;
+                int state = switch(interval.state()) { case RECENT -> 0; case QUIET -> 1; case UNCLASSIFIED -> 2; case GAP -> throw new IllegalStateException("Unexpected gap"); };
+                long duration = interval.end()-interval.start(); totals[state]+=duration;
+                modules.computeIfAbsent(source.module(),ignored->new long[3])[state]+=duration;
+                first=first==null?interval.start():Math.min(first,interval.start()); last=last==null?interval.end():Math.max(last,interval.end());
+                for(long cursor=interval.start();cursor<interval.end();) {
+                    int hour=(int)((cursor-w.from())/3_600_000);
+                    long end=Math.min(interval.end(),w.from()+(hour+1L)*3_600_000);
+                    if(hour>=0 && hour<24) hours[hour][state]+=end-cursor;
+                    cursor=end;
+                }
+            }
+            modules.forEach((module,v)->rows.add(new Row(person.userId(),person.username(),person.role(),module,v[0],v[1],v[2])));
+            OperationCount c=counts.getOrDefault(person.userId(),new OperationCount(person.userId(),0,0,0));
+            people.add(new PersonActivity(person.userId(),person.username(),person.role(),person.enabled(),totals[0],totals[1],totals[2],first,last,c.confirmed(),c.accepted(),c.rejected()));
+        }
+        List<HourActivity> hourly = new ArrayList<>();
+        for(int h=0;h<24;h++) hourly.add(new HourActivity(h,hours[h][0],hours[h][1],hours[h][2]));
+        return new Overview(people,rows,hourly,policy.get().idleMinutes(),Instant.now());
     }
 
     @Transactional(readOnly = true, timeout = 5)
@@ -186,9 +239,8 @@ public class TimeActivityService {
         List<Long> subjects = List.of(actor.userId());
         Long chosen = query.userId();
         if (scope.equals("team") || (chosen != null && chosen != actor.userId())) {
-            if (!identity.permissions().contains("VIEW_TIME_TEAM")) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
             subjects = store.team(actor.userId());
-            if (subjects.size() > 50) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "El alcance excede el límite del piloto.");
+            if (subjects.size() > 5000) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "La consulta supera las 5.000 cuentas; requiere una consulta paginada.");
         }
         if (chosen != null) {
             if (!subjects.contains(chosen)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);

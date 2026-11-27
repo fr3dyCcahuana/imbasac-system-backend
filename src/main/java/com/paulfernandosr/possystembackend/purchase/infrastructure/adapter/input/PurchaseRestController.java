@@ -9,6 +9,9 @@ import com.paulfernandosr.possystembackend.purchase.domain.Purchase;
 import com.paulfernandosr.possystembackend.purchase.domain.PurchaseItem;
 import com.paulfernandosr.possystembackend.purchase.domain.PurchaseProduct;
 import com.paulfernandosr.possystembackend.purchase.domain.PurchaseProductImage;
+import com.paulfernandosr.possystembackend.purchase.domain.RecoverPurchaseSerialsRequest;
+import com.paulfernandosr.possystembackend.purchase.domain.port.input.RecoverPurchaseSerialsUseCase;
+import com.paulfernandosr.possystembackend.purchase.domain.exception.PurchaseApiException;
 import com.paulfernandosr.possystembackend.purchase.domain.port.input.CancelPurchaseUseCase;
 import com.paulfernandosr.possystembackend.purchase.domain.port.input.CreatePurchaseUseCase;
 import com.paulfernandosr.possystembackend.purchase.domain.port.input.GetPageOfPurchasesUseCase;
@@ -32,7 +35,22 @@ public class PurchaseRestController {
     private final GetPurchaseDetailUseCase getPurchaseDetailUseCase;
     private final CancelPurchaseUseCase cancelPurchaseUseCase;
     private final UpdatePurchaseUseCase updatePurchaseUseCase;
+    private final RecoverPurchaseSerialsUseCase recoverPurchaseSerialsUseCase;
     private final ProductImagePublicUrlService imageUrlService;
+
+    @PostMapping("/{purchaseId}/items/{itemId}/recover-serials")
+    public ResponseEntity<SuccessResponse<Purchase>> recoverSerials(@PathVariable Long purchaseId,@PathVariable Long itemId,
+            @RequestBody RecoverPurchaseSerialsRequest request,org.springframework.security.core.Authentication authentication) {
+        if(authentication==null || !authentication.isAuthenticated()) {
+            throw new PurchaseApiException(401,"UNAUTHENTICATED","Debe iniciar sesión para recuperar series.");
+        }
+        if(authentication.getAuthorities().stream().noneMatch(a->"MANAGE_PURSCHASES".equals(a.getAuthority()))) {
+            throw new PurchaseApiException(403,"PURCHASE_RECOVERY_FORBIDDEN","No tiene permiso para administrar compras.");
+        }
+        Purchase result=recoverPurchaseSerialsUseCase.recoverSerials(purchaseId,itemId,request,authentication.getName());
+        enrichProductImages(result);
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore()).body(SuccessResponse.ok(result));
+    }
 
     // POST /purchases
     @PostMapping

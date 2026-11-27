@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.paulfernandosr.possystembackend.purchase.domain.Purchase;
 import com.paulfernandosr.possystembackend.purchase.domain.PurchaseItem;
 import com.paulfernandosr.possystembackend.purchase.domain.PurchaseSerialUnit;
+import com.paulfernandosr.possystembackend.purchase.domain.RecoverPurchaseSerialsRequest;
+import com.paulfernandosr.possystembackend.purchase.domain.port.input.RecoverPurchaseSerialsUseCase;
 import com.paulfernandosr.possystembackend.purchase.domain.exception.DuplicatePurchaseDocumentException;
 import com.paulfernandosr.possystembackend.purchase.domain.exception.PurchaseApiException;
 import com.paulfernandosr.possystembackend.purchase.domain.exception.PurchaseFieldError;
@@ -28,7 +30,7 @@ import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
-public class UpdatePurchaseService implements UpdatePurchaseUseCase {
+public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurchaseSerialsUseCase {
 
     private static final Pattern VEHICLE_IDENTIFIER_PATTERN =
             Pattern.compile("^[A-Z0-9](?:[A-Z0-9 ./_#*+-]*[A-Z0-9])?$");
@@ -39,6 +41,73 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase {
     private final StockService stockService;
     private final PurchaseStockEntryService stockEntryService;
     private final ObjectMapper objectMapper;
+
+    @Override
+    @Transactional
+    public Purchase recoverSerials(Long purchaseId, Long itemId, RecoverPurchaseSerialsRequest request, String username) {
+        String actor=resolveActor(username);
+        String reason=request==null?null:normalizeText(request.reason());
+        if(purchaseId==null || itemId==null || request==null || reason==null || reason.length()<5 || reason.length()>200
+                || request.expectedQuantity()==null || request.serialUnits()==null || request.serialUnits().isEmpty() || request.serialUnits().size()>2000) {
+            throw new PurchaseApiException(422,"INVALID_SERIAL_RECOVERY","Indique la línea, cantidad original, sus series y un motivo de 5 a 200 caracteres.");
+        }
+        Purchase before=purchaseRepository.findByIdWithItemsForUpdate(purchaseId)
+                .orElseThrow(()->new PurchaseApiException(404,"PURCHASE_NOT_FOUND","Compra no encontrada."));
+        boolean loaded=before.getStockEntryStatus()==null || before.getStockEntryStatus().isBlank()
+                || PurchaseStockEntryService.STATUS_LOADED.equalsIgnoreCase(before.getStockEntryStatus());
+        if(!"REGISTRADA".equalsIgnoreCase(before.getStatus()) || !loaded) {
+            throw new PurchaseApiException(422,"SERIAL_RECOVERY_NOT_LOADED","La recuperación corresponde a compras activas cuyo stock ya ingresó. No modifica ingresos pendientes.");
+        }
+        PurchaseItem current=safeItems(before).stream().filter(i->itemId.equals(i.getId())).findFirst()
+                .orElseThrow(()->new PurchaseApiException(404,"PURCHASE_ITEM_NOT_FOUND","La línea no pertenece a esta compra activa."));
+        if(nvl(current.getQuantity()).compareTo(request.expectedQuantity())!=0) {
+            throw new PurchaseApiException(409,"SERIAL_RECOVERY_STALE","La cantidad de la línea cambió. Recargue la compra antes de recuperar sus series.");
+        }
+        int index=safeItems(before).indexOf(current);
+        ProductFlags flags=getFlagsOrThrow(current.getProductId(),index);
+        if(!Boolean.TRUE.equals(flags.getManageBySerial()) || !Boolean.TRUE.equals(flags.getAffectsStock())) {
+            throw new PurchaseApiException(422,"SERIAL_RECOVERY_PRODUCT_INVALID","La línea debe pertenecer a un producto físico controlado por serie.");
+        }
+        PurchaseItem incoming=PurchaseItem.builder().quantity(current.getQuantity()).serialUnits(request.serialUnits()).build();
+        validateSerialRulesForItem(incoming,index,flags,Set.of());
+        List<PurchaseSerialUnit> existing=current.getSerialUnits()==null?List.of():current.getSerialUnits();
+        if(!existing.isEmpty()) {
+            if(existing.size()==incoming.getSerialUnits().size() && serialIdentitySet(existing).equals(serialIdentitySet(incoming.getSerialUnits()))) return before;
+            throw new PurchaseApiException(409,"SERIAL_RECOVERY_ALREADY_PRESENT","La línea ya tiene series. Recargue la compra; la recuperación no reemplaza unidades existentes.");
+        }
+        var state=purchaseRepository.lockSerialRecoveryState(itemId,current.getProductId());
+        if(state==null || state.inboundMovements()!=1 || state.inboundQuantity().compareTo(current.getQuantity())!=0
+                || state.laterOutboundMovements()!=0 || state.lineEditMovements()!=0
+                || state.stockOnHand().subtract(BigDecimal.valueOf(state.identifiedPhysicalUnits())).compareTo(current.getQuantity())<0) {
+            throw new PurchaseApiException(422,"SERIAL_RECOVERY_RECONCILIATION_REQUIRED",
+                    "La línea "+current.getLineNumber()+" requiere conciliación de inventario: falta un ingreso trazable, existen salidas/ajustes o el stock sin identificar no alcanza. No se agregaron series ni stock.");
+        }
+        assertSerialConflicts(incoming,index,Set.of());
+        int editNumber=purchaseRepository.getNextEditNumber(purchaseId);
+        String snapshot=toJson(before);
+        try {
+            productSerialUnitRepository.insertInboundSerialUnits(itemId,current.getProductId(),incoming.getSerialUnits());
+        } catch(org.springframework.dao.DuplicateKeyException concurrentDuplicate) {
+            throw new PurchaseApiException(409,"DUPLICATE_SERIAL_IDENTIFIERS","Otro registro utilizó uno de los VIN, chasis o motores. Recargue y revise las series; no se agregaron unidades.");
+        }
+        purchaseRepository.recordSerialRecoveryEdit(purchaseId,actor,"Recuperación de series: "+reason);
+        Purchase after=purchaseRepository.findByIdWithItems(purchaseId)
+                .orElseThrow(()->new PurchaseApiException(500,"PURCHASE_NOT_FOUND_AFTER_UPDATE","No se pudo comprobar la recuperación."));
+        PurchaseItem recovered=safeItems(after).stream().filter(i->itemId.equals(i.getId())).findFirst().orElseThrow();
+        if(recovered.getSerialUnits()==null || recovered.getSerialUnits().size()!=incoming.getSerialUnits().size()
+                || !serialIdentitySet(recovered.getSerialUnits()).equals(serialIdentitySet(incoming.getSerialUnits()))) {
+            throw new PurchaseApiException(500,"SERIAL_RECOVERY_INCOMPLETE","No se pudo comprobar el guardado completo de las series. La recuperación fue revertida.");
+        }
+        purchaseRepository.insertEditHistory(purchaseId,editNumber,"Recuperación de series: "+reason,actor,snapshot,toJson(after));
+        return after;
+    }
+
+    private static Set<List<Object>> serialIdentitySet(List<PurchaseSerialUnit> units) {
+        Set<List<Object>> identities=new HashSet<>();
+        for(PurchaseSerialUnit u:units) identities.add(Arrays.asList(normalizeVehicleIdentifier(u.getVin()),normalizeVehicleIdentifier(u.getChassisNumber()),
+                normalizeVehicleIdentifier(u.getEngineNumber()),normalizeVehicleText(u.getColor()),u.getYearMake(),normalizeVehicleIdentifier(u.getDuaNumber()),u.getDuaItem()));
+        return identities;
+    }
 
     @Override
     @Transactional
@@ -296,7 +365,10 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase {
 
         if (currentSerials.size() != incomingSerials.size()) {
             throw new PurchaseApiException(422, "SERIAL_COUNT_CHANGE_NOT_ALLOWED",
-                    "La cantidad de seriales de una línea existente no puede cambiar en esta versión segura.");
+                    "Línea "+current.getLineNumber()+" ("+current.getDescription()+"): hay "+currentSerials.size()+" series guardadas y se recibieron "+incomingSerials.size()+". "
+                    +(currentSerials.isEmpty()?"Utilice Recuperar series para completar las identidades sin volver a ingresar stock.":"La edición debe conservar las mismas series y sus IDs."),
+                    List.of(PurchaseFieldError.builder().path(path(itemIndex,"serialUnits")).message("Cantidad de series distinta de la guardada")
+                            .value(incomingSerials.size()).expected(currentSerials.size()).build()));
         }
 
         Set<Long> currentSerialIds = currentSerials.stream()

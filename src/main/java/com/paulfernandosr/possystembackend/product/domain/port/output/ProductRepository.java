@@ -23,6 +23,10 @@ public interface ProductRepository {
 
     Optional<Product> findById(Long productId);
 
+    Optional<Product> findByIdForUpdate(Long productId);
+
+    boolean codeInUse(String code, Long excludedProductId);
+
     Collection<Product> findByIdIn(Collection<Long> productIds);
 
     Collection<Product> findBySkuIn(Collection<String> skus);

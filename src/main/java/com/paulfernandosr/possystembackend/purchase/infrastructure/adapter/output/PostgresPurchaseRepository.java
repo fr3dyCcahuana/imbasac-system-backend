@@ -6,6 +6,7 @@ import com.paulfernandosr.possystembackend.common.infrastructure.mapper.QueryMap
 import com.paulfernandosr.possystembackend.purchase.domain.*;
 import com.paulfernandosr.possystembackend.purchase.domain.exception.DuplicatePurchaseDocumentException;
 import com.paulfernandosr.possystembackend.purchase.domain.port.output.PurchaseRepository;
+import com.paulfernandosr.possystembackend.purchase.domain.model.SerialRecoveryState;
 import com.paulfernandosr.possystembackend.purchase.infrastructure.adapter.output.mapper.PurchaseItemRowMapper;
 import com.paulfernandosr.possystembackend.purchase.infrastructure.adapter.output.mapper.PurchaseRowMapper;
 import lombok.RequiredArgsConstructor;
@@ -26,6 +27,40 @@ import java.util.*;
 public class PostgresPurchaseRepository implements PurchaseRepository {
 
     private final JdbcClient jdbcClient;
+
+    @Override
+    public SerialRecoveryState lockSerialRecoveryState(Long itemId, Long productId) {
+        BigDecimal stock=jdbcClient.sql("SELECT quantity_on_hand FROM product_stock WHERE product_id=:product FOR UPDATE")
+                .param("product",productId).query(BigDecimal.class).optional().orElse(BigDecimal.ZERO);
+        // Only untouched, traceable inbound quantities qualify for automatic recovery.
+        // Any later outbound requires reconciliation instead of inventing available identities.
+        return jdbcClient.sql("""
+            WITH original AS (
+                SELECT count(*) n, COALESCE(sum(quantity_in),0) qty, min(id) first_id
+                FROM product_stock_movement
+                WHERE product_id=:product AND source_table='purchase_item' AND source_id=:item
+                  AND movement_type='IN_PURCHASE' AND quantity_in>0
+            )
+            SELECT o.n,o.qty,
+              (SELECT count(*) FROM product_serial_unit WHERE product_id=:product
+               AND status NOT IN ('BAJA','PENDIENTE_INGRESO','VENDIDO')) identified,
+              (SELECT count(*) FROM product_stock_movement m WHERE m.product_id=:product
+               AND m.quantity_out>0 AND m.id>o.first_id) outbounds,
+              (SELECT count(*) FROM product_stock_movement m WHERE m.product_id=:product
+               AND m.source_table='purchase_item' AND m.source_id=:item AND m.movement_type<>'IN_PURCHASE') edits
+            FROM original o
+            """).param("product",productId).param("item",itemId).query((rs,n)->new SerialRecoveryState(
+                stock,rs.getLong("identified"),rs.getLong("n"),rs.getBigDecimal("qty"),rs.getLong("outbounds"),rs.getLong("edits"))).single();
+    }
+
+    @Override
+    public void recordSerialRecoveryEdit(Long purchaseId,String username,String reason) {
+        jdbcClient.sql("""
+            UPDATE purchase SET updated_by=:actor,updated_at=NOW(),edit_status='EDITADA',
+              edit_count=COALESCE(edit_count,0)+1,last_edited_at=NOW(),last_edited_by=:actor,last_edit_reason=:reason
+            WHERE id=:id
+            """).param("actor",username).param("reason",reason).param("id",purchaseId).update();
+    }
 
     @Override
     @Transactional

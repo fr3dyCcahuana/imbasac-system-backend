@@ -22,7 +22,7 @@ public class TimeActivityStore implements TimeActivityRepository {
         return jdbc.sql("""
                 SELECT u.id, u.username, r.name::text role, e.enabled_since
                 FROM users u JOIN roles r ON r.id = u.role_id
-                LEFT JOIN time_activity_enrollment e ON e.user_id = u.id AND e.enabled AND e.enabled_since<=CURRENT_TIMESTAMP
+                LEFT JOIN time_activity_enrollment e ON e.user_id = u.id AND e.enabled AND e.enabled_since<=clock_timestamp()
                 WHERE u.username = :username AND u.enabled
                 """).param("username", username).query((rs, n) -> {
                     Timestamp enrolled = rs.getTimestamp("enabled_since");
@@ -33,12 +33,56 @@ public class TimeActivityStore implements TimeActivityRepository {
 
     public List<Long> team(long viewer) {
         return jdbc.sql("""
-                SELECT s.member_user_id FROM time_activity_team_scope s
-                JOIN users u ON u.id = s.member_user_id
+                SELECT u.id FROM users u
                 JOIN roles r ON r.id = u.role_id
-                WHERE s.viewer_user_id = :viewer AND r.name::text IN ('ADMINISTRATOR','CASHIER','WHOLESALER','WAREHOUSE')
-                ORDER BY s.member_user_id LIMIT 51
-                """).param("viewer", viewer).query(Long.class).list();
+                WHERE r.name::text IN ('ADMINISTRATOR','CASHIER','WHOLESALER','WAREHOUSE','CLIENTE')
+                ORDER BY u.id LIMIT 5001
+                """).query(Long.class).list();
+    }
+
+    public void enrollAutomatically(long userId, Instant since) {
+        // The caller owns a verified session. Serialize only this module's state, never business rows.
+        jdbc.sql("SELECT pg_advisory_xact_lock(74192,hashtext(:id))").param("id",String.valueOf(userId)).query((r,n)->0).single();
+        jdbc.sql("""
+                INSERT INTO time_activity_enrollment(user_id,enabled,enabled_since) VALUES(:id,true,LEAST(:since,clock_timestamp()))
+                ON CONFLICT(user_id) DO UPDATE SET enabled=true,enabled_since=EXCLUDED.enabled_since,disabled_at=NULL
+                WHERE NOT time_activity_enrollment.enabled OR time_activity_enrollment.enabled_since>clock_timestamp()
+                """).param("id",userId).param("since",Timestamp.from(since)).update();
+        if (jdbc.sql("SELECT to_regclass('time_activity_enrollment_period') IS NOT NULL").query(Boolean.class).single()) {
+            jdbc.sql("""
+                    UPDATE time_activity_enrollment_period SET ended_at=GREATEST(started_at,:since)
+                    WHERE user_id=:id AND ended_at IS NULL AND started_at<>(SELECT enabled_since FROM time_activity_enrollment WHERE user_id=:id)
+                    """).param("id",userId).param("since",Timestamp.from(since)).update();
+            jdbc.sql("""
+                    INSERT INTO time_activity_enrollment_period(user_id,started_at)
+                    SELECT user_id,enabled_since FROM time_activity_enrollment WHERE user_id=:id
+                    ON CONFLICT(user_id) WHERE ended_at IS NULL DO NOTHING
+                    """).param("id",userId).update();
+        }
+    }
+
+    public List<Person> people(List<Long> users) {
+        if(users.isEmpty()) return List.of();
+        return jdbc.sql("""
+                SELECT u.id,u.username,r.name::text role,u.enabled FROM users u JOIN roles r ON r.id=u.role_id
+                WHERE u.id IN (:users) AND r.name::text IN ('ADMINISTRATOR','CASHIER','WHOLESALER','WAREHOUSE','CLIENTE')
+                ORDER BY lower(u.username),u.id LIMIT 5001
+                """).param("users",users).query((r,n)->new Person(r.getLong(1),r.getString(2),r.getString(3),r.getBoolean(4))).list();
+    }
+
+    public List<OperationCount> operationCounts(List<Long> users,long from,long until,String module,String role) {
+        if(users.isEmpty() || !jdbc.sql("SELECT to_regclass('time_activity_operation_event') IS NOT NULL").query(Boolean.class).single()) return List.of();
+        return jdbc.sql("""
+                SELECT user_id,
+                  count(DISTINCT (kind,reference)) FILTER(WHERE phase='CONFIRMED' AND reference IS NOT NULL) confirmed,
+                  count(DISTINCT operation_id) FILTER(WHERE phase='SERVER_ACCEPTED') accepted,
+                  count(DISTINCT attempt_id) FILTER(WHERE phase='SERVER_REJECTED') rejected
+                FROM time_activity_operation_event WHERE user_id IN (:users) AND time_ms>=:from AND time_ms<:until
+                  AND source='SERVER' AND (:module IS NULL OR module=:module) AND (:role IS NULL OR role=:role)
+                GROUP BY user_id
+                """).param("users",users).param("from",from).param("until",until)
+                .param("module",module,Types.VARCHAR).param("role",role,Types.VARCHAR)
+                .query((r,n)->new OperationCount(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4))).list();
     }
 
     public boolean save(Actor actor, Observation o, int idleMinutes, int policy) {
@@ -100,19 +144,17 @@ public class TimeActivityStore implements TimeActivityRepository {
             SELECT DISTINCT ON (j.sale_id) 'SALE' kind, j.completed_at happened_at, u.username actor,
               concat_ws('-', j.response_json->>'series', j.response_json->>'number') reference
             FROM sale_create_idempotency j JOIN users u ON u.id = j.user_id
-            JOIN time_activity_enrollment e ON e.user_id = j.user_id AND j.completed_at >= e.enabled_since
-              AND (e.enabled OR j.completed_at < e.disabled_at)
             WHERE j.user_id IN (:users) AND j.completed_at >= :from AND j.completed_at < :until
               AND j.sale_id IS NOT NULL AND j.response_json IS NOT NULL
+              AND /*ENROLLMENT*/
             ORDER BY j.sale_id, j.completed_at
             """;
     private static final String PROFORMA_QUERY = """
             SELECT 'PROFORMA' kind, p.created_at happened_at, u.username actor,
               concat_ws('-', p.series, p.number) reference
             FROM proforma p JOIN users u ON u.id = p.created_by
-            JOIN time_activity_enrollment e ON e.user_id = p.created_by AND p.created_at >= e.enabled_since
-              AND (e.enabled OR p.created_at < e.disabled_at)
             WHERE p.created_by IN (:users) AND p.created_at >= :from AND p.created_at < :until
+              AND /*ENROLLMENT*/
             """;
 
     public List<BusinessResult> results(List<Long> users, long from, long until, boolean sales, boolean proformas) {
@@ -133,9 +175,14 @@ public class TimeActivityStore implements TimeActivityRepository {
     }
 
     private String sources(boolean sales, boolean proformas) {
-        String sale=sales?SALE_QUERY.replace("j.completed_at",commercialTimestamp("sale_create_idempotency","completed_at",Set.of("user_id","sale_id","response_json","completed_at"),"j").orElseThrow(()->new IllegalStateException("Commercial sale schema unavailable"))):null;
-        String proforma=proformas?PROFORMA_QUERY.replace("p.created_at",commercialTimestamp("proforma","created_at",Set.of("created_by","series","number","created_at"),"p").orElseThrow(()->new IllegalStateException("Commercial proforma schema unavailable"))):null;
+        String sale=sales?SALE_QUERY.replace("/*ENROLLMENT*/",enrollment("j.user_id","j.completed_at")).replace("j.completed_at",commercialTimestamp("sale_create_idempotency","completed_at",Set.of("user_id","sale_id","response_json","completed_at"),"j").orElseThrow(()->new IllegalStateException("Commercial sale schema unavailable"))):null;
+        String proforma=proformas?PROFORMA_QUERY.replace("/*ENROLLMENT*/",enrollment("p.created_by","p.created_at")).replace("p.created_at",commercialTimestamp("proforma","created_at",Set.of("created_by","series","number","created_at"),"p").orElseThrow(()->new IllegalStateException("Commercial proforma schema unavailable"))):null;
         if (sales && proformas) return "(" + sale + ") UNION ALL (" + proforma + ")";
         return sales ? sale : proforma;
+    }
+    private String enrollment(String user,String time) {
+        boolean periods=jdbc.sql("SELECT to_regclass('time_activity_enrollment_period') IS NOT NULL").query(Boolean.class).single();
+        return periods?"EXISTS(SELECT 1 FROM time_activity_enrollment_period ep WHERE ep.user_id="+user+" AND "+time+">=ep.started_at AND (ep.ended_at IS NULL OR "+time+"<ep.ended_at))"
+            :"EXISTS(SELECT 1 FROM time_activity_enrollment e WHERE e.user_id="+user+" AND "+time+">=e.enabled_since AND (e.enabled OR "+time+"<e.disabled_at))";
     }
 }

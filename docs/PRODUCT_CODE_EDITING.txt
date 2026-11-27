@@ -1,0 +1,73 @@
+IMBASAC - Edicion del codigo de producto
+Fecha: 25/11/2026, Lima.
+
+COMPORTAMIENTO
+En Productos > Editar se puede escribir o escanear el codigo completo, incluidos
+sus guiones. Se valida que tenga contenido, como maximo 100 caracteres y ningun
+salto de linea, tabulacion o caracter de control. El codigo no se recorta.
+Si cambia, la pantalla muestra el anterior y el nuevo y requiere confirmarlo.
+Para productos BIEN, el servidor guarda el mismo codigo en sku, barcode y
+factory_code. El tipo SERVICIO conserva su comportamiento sin crear derivados
+en la pantalla. Se mantiene el mismo product.id.
+
+CONTROLES Y ERRORES
+- Crear/actualizar requiere MANAGE_PRODUCTS en el backend, ademas del guard
+  existente del frontend. Ocultar un boton no concede permiso.
+- El servidor comprueba si el codigo ya aparece en los tres campos de otro
+  producto. Mantiene las restricciones de unicidad existentes de PostgreSQL
+  para resolver tambien inserciones concurrentes.
+- El guardado bloquea la fila durante la transaccion y compara el codigo y la
+  fecha de modificacion que cargo el editor. Si otra persona la cambio, exige
+  consultar el estado actual. Una pantalla antigua sin esa metadata no puede
+  cambiar un SKU distinto del registrado; conserva los guardados sin renombrar.
+- Los tres campos y los otros datos del producto se guardan en la misma
+  transaccion. Una colision revierte sus escrituras; no deja los codigos partidos.
+- Hay mensajes para duplicados, longitud, datos invalidos, falta de permiso,
+  producto eliminado, editor obsoleto y bloqueo concurrente. El cliente no
+  muestra SQL ni detalles internos de excepciones del servidor.
+- No se reenvia automaticamente el PUT tras un corte de conexion. Una respuesta
+  perdida se trata como resultado sin confirmar; bloquea otro envio hasta que
+  el operador consulte el estado guardado.
+- La consulta explicita del estado reemplaza el borrador y las imagenes
+  pendientes por los valores reales del servidor. Esto se avisa en pantalla.
+- Las imagenes tienen operaciones independientes. La pantalla espera que
+  terminen todas. Si los datos ya se guardaron y falla una imagen, lo informa
+  por separado y exige consultar antes de volver a subir archivos.
+- Una renovacion del token no recarga un borrador modificado. Una respuesta
+  tardia de otra sesion no se aplica al editor ni dispara nuevas subidas.
+
+RIESGOS OPERATIVOS
+- Cambiar el codigo puede requerir reemplazar etiquetas fisicas y actualizar
+  listas o archivos Excel que usen el anterior. No se crea un alias del SKU viejo.
+- La importacion identifica productos por SKU. Un Excel con el codigo anterior
+  puede crear otro producto; actualizar esos archivos despues de renombrar.
+- La correccion escribe la ficha del producto. No mueve existencias ni reescribe
+  snapshots guardados en documentos. Algunas consultas enlazan con la ficha y
+  pueden mostrar el codigo actual. Las imagenes se ubican por product.id.
+- El control de version completo utiliza expectedUpdatedAt enviado por el
+  frontend nuevo. Clientes antiguos sin ese dato mantienen su comportamiento
+  para cambios sin renombrar; no se promete proteccion total entre escritores
+  externos que omitan este contrato o modifiquen directamente PostgreSQL.
+- No se agrega una tabla nueva de historial de cambios de SKU en esta entrega.
+
+PUBLICACION
+1. La base debe tener sku, barcode y factory_code en varchar(100). Aplicar la
+   migracion manual 20261125_product_codes_length_100.sql si aun no esta aplicada.
+2. Publicar primero el backend corregido y luego el frontend corregido. No
+   desplegar solo la pantalla editable contra un backend antiguo.
+3. Recargar el navegador y probar con una cuenta con MANAGE_PRODUCTS: cambiar
+   codigo, confirmar, guardar y volver a consultar. Probar un duplicado y verificar
+   que conserva la ficha anterior. Las pruebas automatizadas usan una base aislada.
+
+No se realizaron conexiones, migraciones ni publicaciones en produccion.
+
+VERIFICACION LOCAL
+43 pruebas de backend aprobadas, incluidas cinco sobre PostgreSQL 18 aislado:
+renombrado atomico, referencias historicas, duplicados, dos escritores y version
+del registro. Tambien se comprobaron validacion, permisos, errores HTTP y el
+limite del importador. Comando Maven con seleccion explicita de estas clases.
+19 pruebas del frontend aprobadas en ChromeHeadless: codigo completo, tres
+campos sincronizados, confirmacion, limites, errores, resultado incierto,
+verificacion, doble envio, imagenes, cambio de sesion y contrato HTTP.
+Comando: npm run test:product-code. Compilacion: npm run build.
+JAR generado con Maven package, ejecutando la seleccion de pruebas anterior.

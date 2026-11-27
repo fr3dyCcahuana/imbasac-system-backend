@@ -4,11 +4,9 @@ import com.paulfernandosr.possystembackend.common.domain.Page;
 import com.paulfernandosr.possystembackend.common.domain.Pageable;
 import com.paulfernandosr.possystembackend.common.infrastructure.mapper.QueryMapper;
 import com.paulfernandosr.possystembackend.product.domain.Product;
-import com.paulfernandosr.possystembackend.product.domain.exception.InvalidProductException;
 import com.paulfernandosr.possystembackend.product.domain.port.output.ProductRepository;
 import com.paulfernandosr.possystembackend.product.infrastructure.adapter.output.mapper.ProductRowMapper;
 import lombok.RequiredArgsConstructor;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -106,8 +104,7 @@ public class PostgresProductRepository implements ProductRepository {
                 updated_at
             """;
 
-        try {
-            return jdbcClient.sql(sql)
+        return jdbcClient.sql(sql)
                     .params(
                             product.getSku(),
                             product.getName(),
@@ -137,18 +134,6 @@ public class PostgresProductRepository implements ProductRepository {
                     )
                     .query(new ProductRowMapper())
                     .single();
-        } catch (DataIntegrityViolationException ex) {
-            String message = ex.getMostSpecificCause() != null
-                    ? ex.getMostSpecificCause().getMessage()
-                    : ex.getMessage();
-
-            if (message != null && (message.contains("product_sku_key") || message.contains("uq_product_sku") || message.contains("sku"))) {
-                throw new InvalidProductException(
-                        "Ya existe un producto registrado con el SKU: " + product.getSku()
-                );
-            }
-            throw ex;
-        }
     }
 
     @Override
@@ -345,6 +330,23 @@ public class PostgresProductRepository implements ProductRepository {
                 .totalPages(totalPages.intValue())
                 .totalElements(totalElements)
                 .build();
+    }
+
+    @Override
+    public Optional<Product> findByIdForUpdate(Long productId) {
+        jdbcClient.sql("SELECT set_config('lock_timeout','5s',true)").query(String.class).single();
+        boolean exists = jdbcClient.sql("SELECT id FROM product WHERE id=:id FOR UPDATE")
+                .param("id", productId).query(Long.class).optional().isPresent();
+        return exists ? findById(productId) : Optional.empty();
+    }
+
+    @Override
+    public boolean codeInUse(String code, Long excludedProductId) {
+        return jdbcClient.sql("""
+                SELECT EXISTS(SELECT 1 FROM product
+                WHERE (CAST(:excluded AS bigint) IS NULL OR id<>:excluded)
+                  AND (sku=:code OR barcode=:code OR factory_code=:code))
+                """).param("excluded", excludedProductId).param("code", code).query(Boolean.class).single();
     }
 
     @Override

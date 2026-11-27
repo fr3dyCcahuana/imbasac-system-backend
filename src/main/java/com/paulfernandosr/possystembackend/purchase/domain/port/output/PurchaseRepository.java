@@ -9,6 +9,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
+import com.paulfernandosr.possystembackend.purchase.domain.model.SerialRecoveryState;
 
 public interface PurchaseRepository {
 
@@ -45,6 +46,10 @@ public interface PurchaseRepository {
     void markItemRemoved(Long purchaseId, Long purchaseItemId, String username, String editReason);
 
     BigDecimal findStockOnHand(Long productId);
+
+    SerialRecoveryState lockSerialRecoveryState(Long purchaseItemId, Long productId);
+
+    void recordSerialRecoveryEdit(Long purchaseId, String username, String reason);
 
     int getNextEditNumber(Long purchaseId);
 

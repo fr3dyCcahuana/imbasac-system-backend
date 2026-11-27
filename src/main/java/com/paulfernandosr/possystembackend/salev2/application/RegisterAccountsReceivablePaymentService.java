@@ -82,7 +82,7 @@ public class RegisterAccountsReceivablePaymentService implements RegisterAccount
         }
 
         LocalDateTime paidAt = request.getPaidAt() == null ? LocalDateTime.now() : request.getPaidAt();
-        accountsReceivablePaymentRepository.insert(arId, amount, method.name(), paidAt, request.getNote());
+        Long paymentId = accountsReceivablePaymentRepository.insert(arId, amount, method.name(), paidAt, request.getNote());
         accountsReceivableRepository.updateAmountsAndStatus(arId, newPaid, newBalance, newStatus);
 
         customerAccountRepository.ensureExists(ar.getCustomerId());
@@ -92,6 +92,7 @@ public class RegisterAccountsReceivablePaymentService implements RegisterAccount
         saleSessionAccumulatorRepository.addSaleIncomeAndDiscount(openSession.getId(), amount, BigDecimal.ZERO);
 
         return AccountsReceivablePaymentResponse.builder()
+                .paymentId(paymentId)
                 .arId(arId)
                 .paidAmount(newPaid)
                 .balanceAmount(newBalance)

@@ -39,8 +39,8 @@ public class CompetitiveImportBuilder {
                 addError(result, row, null, "Código (SKU)*", "REQUIRED", sku, "SKU requerido.");
                 continue;
             }
-            if (sku.length() > 50) {
-                addError(result, row, sku, "Código (SKU)*", "TOO_LONG", sku, "SKU debe ser <= 50 caracteres.");
+            if (sku.length() > 100) {
+                addError(result, row, sku, "Código (SKU)*", "TOO_LONG", sku, "SKU debe ser <= 100 caracteres.");
                 continue;
             }
             if (name == null || name.trim().isBlank()) {

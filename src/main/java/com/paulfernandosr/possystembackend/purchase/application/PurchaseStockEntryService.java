@@ -2,7 +2,6 @@ package com.paulfernandosr.possystembackend.purchase.application;
 
 import com.paulfernandosr.possystembackend.purchase.domain.Purchase;
 import com.paulfernandosr.possystembackend.purchase.domain.PurchaseItem;
-import com.paulfernandosr.possystembackend.purchase.domain.PurchaseSerialUnit;
 import com.paulfernandosr.possystembackend.purchase.domain.exception.PurchaseApiException;
 import com.paulfernandosr.possystembackend.purchase.domain.model.ProductFlags;
 import com.paulfernandosr.possystembackend.purchase.domain.port.output.ProductFlagsRepository;
@@ -48,6 +47,22 @@ public class PurchaseStockEntryService {
             return purchase;
         }
 
+        // Validate every serialized line before any inventory movement. Incomplete legacy rows
+        // must never be marked LOADED merely because the aggregate quantity was posted.
+        for (PurchaseItem item : safeItems(purchase)) {
+            ProductFlags flags = productFlagsRepository.findById(item.getProductId()).orElse(null);
+            if (flags != null && Boolean.TRUE.equals(flags.getManageBySerial())) {
+                int count = item.getSerialUnits() == null ? 0 : item.getSerialUnits().size();
+                if (item.getQuantity() == null || item.getQuantity().stripTrailingZeros().scale() > 0
+                        || item.getQuantity().compareTo(java.math.BigDecimal.valueOf(count)) != 0 || count == 0
+                        || item.getSerialUnits().stream().anyMatch(u -> u == null || u.getId() == null
+                        || !"PENDIENTE_INGRESO".equalsIgnoreCase(u.getStatus()))) {
+                    throw new PurchaseApiException(422, "PURCHASE_SERIALS_INCOMPLETE",
+                            "La línea " + item.getLineNumber() + " (" + item.getDescription() + ") no tiene todas sus series pendientes guardadas. No se ingresó stock.");
+                }
+            }
+        }
+
         for (PurchaseItem item : safeItems(purchase)) {
             ProductFlags flags = productFlagsRepository.findById(item.getProductId()).orElse(null);
             if (flags == null || !Boolean.TRUE.equals(flags.getAffectsStock())) {
@@ -64,27 +79,12 @@ public class PurchaseStockEntryService {
             );
 
             if (Boolean.TRUE.equals(flags.getManageBySerial())) {
-                if (hasPendingSerials(item)) {
-                    productSerialUnitRepository.markSerialUnitsByPurchaseItemAsInWarehouse(item.getId());
-                } else {
-                    productSerialUnitRepository.insertInboundSerialUnits(
-                            item.getId(),
-                            item.getProductId(),
-                            item.getSerialUnits()
-                    );
-                }
+                productSerialUnitRepository.markSerialUnitsByPurchaseItemAsInWarehouse(item.getId());
             }
         }
 
         purchaseRepository.markStockEntryLoaded(purchaseId, actor);
         return purchaseRepository.findByIdWithItems(purchaseId).orElse(purchase);
-    }
-
-    private static boolean hasPendingSerials(PurchaseItem item) {
-        if (item == null || item.getSerialUnits() == null) return false;
-        return item.getSerialUnits().stream()
-                .map(PurchaseSerialUnit::getStatus)
-                .anyMatch(status -> "PENDIENTE_INGRESO".equalsIgnoreCase(status));
     }
 
     private static List<PurchaseItem> safeItems(Purchase purchase) {

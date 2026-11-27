@@ -11,6 +11,7 @@ import java.time.LocalDate;
 @AllArgsConstructor
 @Builder
 public class AccountsReceivablePaymentResponse {
+    private Long paymentId;
     private Long arId;
     private BigDecimal paidAmount;
     private BigDecimal balanceAmount;

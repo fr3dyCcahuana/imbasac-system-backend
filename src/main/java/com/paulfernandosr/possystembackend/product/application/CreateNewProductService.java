@@ -27,6 +27,8 @@ public class CreateNewProductService implements CreateNewProductUseCase {
     @Override
     @Transactional
     public Product createNewProduct(Product product) {
+        ProductCodeRules.normalizeAndValidate(product);
+        ProductCodeRules.assertAvailable(productRepository, product.getSku(), null);
         normalizeAndValidateExistenceType(product);
         resolveSunatProductCode(product);
 

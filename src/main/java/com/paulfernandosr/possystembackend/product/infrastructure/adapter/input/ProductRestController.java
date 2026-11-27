@@ -16,8 +16,18 @@ import org.springframework.web.bind.annotation.*;
 
 import java.net.URI;
 import java.util.Collection;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import com.paulfernandosr.possystembackend.product.domain.exception.ProductWriteException;
+import com.paulfernandosr.possystembackend.product.domain.exception.InvalidProductException;
+import com.paulfernandosr.possystembackend.product.domain.exception.ProductNotFoundException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
+import java.util.function.Supplier;
+import lombok.extern.slf4j.Slf4j;
 
 @RestController
+@Slf4j
 @RequiredArgsConstructor
 @RequestMapping("/products")
 public class ProductRestController {
@@ -32,9 +42,10 @@ public class ProductRestController {
     // POST /products
     @PostMapping
     public ResponseEntity<SuccessResponse<Product>> createNewProduct(
-            @Valid @RequestBody Product product
+            @Valid @RequestBody Product product, Authentication authentication
     ) {
-        Product createdProduct = createNewProductUseCase.createNewProduct(product);
+        requireProductManagement(authentication);
+        Product createdProduct = executeProductWrite(() -> createNewProductUseCase.createNewProduct(product));
 
         // Opcional: Location header con la URL del recurso creado
         URI location = URI.create("/products/" + createdProduct.getId());
@@ -86,10 +97,32 @@ public class ProductRestController {
     @PutMapping("/{productId}")
     public ResponseEntity<Void> updateProductInfo(
             @PathVariable Long productId,
-            @Valid @RequestBody Product product
+            @Valid @RequestBody Product product, Authentication authentication
     ) {
-        updateProductInfoUseCase.updateProductInfoById(productId, product);
+        requireProductManagement(authentication);
+        executeProductWrite(() -> { updateProductInfoUseCase.updateProductInfoById(productId, product); return null; });
         return ResponseEntity.noContent().build();
+    }
+
+    private static void requireProductManagement(Authentication authentication) {
+        if (authentication == null || !authentication.isAuthenticated() || authentication instanceof AnonymousAuthenticationToken) {
+            throw new ProductWriteException(401, "UNAUTHENTICATED", "Debes iniciar sesión para guardar productos.");
+        }
+        if (authentication.getAuthorities().stream().noneMatch(a -> "MANAGE_PRODUCTS".equals(a.getAuthority()))) {
+            throw new ProductWriteException(403, "PRODUCT_WRITE_FORBIDDEN", "No tienes permiso para administrar productos.");
+        }
+    }
+
+    private static <T> T executeProductWrite(Supplier<T> operation) {
+        try {
+            return operation.get();
+        } catch (ProductWriteException | InvalidProductException | ProductNotFoundException
+                 | DataIntegrityViolationException | PessimisticLockingFailureException expected) {
+            throw expected;
+        } catch (RuntimeException unexpected) {
+            log.error("No se pudo completar el guardado del producto", unexpected);
+            throw new ProductWriteException(500, "PRODUCT_OPERATION_UNCONFIRMED", "No se pudo confirmar la operación. Consulta el estado guardado antes de volver a intentarlo.");
+        }
     }
 
     @GetMapping("/sales-detail")

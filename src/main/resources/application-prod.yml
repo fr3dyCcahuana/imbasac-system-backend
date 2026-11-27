@@ -138,6 +138,11 @@ sale:
       province: "TAMBOPATA"
       department: "MADRE DE DIOS"
 
+imbasac:
+  time-activity:
+    # Requiere las dos migraciones del módulo. La inscripción sigue siendo individual.
+    enabled: ${IMBASAC_TIME_ACTIVITY_ENABLED:true}
+
 common:
   hashedPassword: ${IMBASAC_COMMON_HASHEDPASSWORD}
 

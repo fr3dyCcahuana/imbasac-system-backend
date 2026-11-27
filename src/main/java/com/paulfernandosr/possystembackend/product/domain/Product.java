@@ -1,6 +1,7 @@
 package com.paulfernandosr.possystembackend.product.domain;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.*;
 
 import java.math.BigDecimal;
@@ -18,6 +19,10 @@ public class Product {
 
     // 1. Datos esenciales
     private String sku;               // Código interno
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+    private String expectedSku;
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+    private LocalDateTime expectedUpdatedAt;
     private String name;              // Descripción
 
     // ✅ NUEVO: marca/modelo (aplica a vehículos y accesorios)

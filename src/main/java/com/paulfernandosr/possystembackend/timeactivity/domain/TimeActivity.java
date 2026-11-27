@@ -23,4 +23,12 @@ public final class TimeActivity {
     public record BusinessResult(String kind, String reference, String actor, long time) {}
     public record Operations(List<BusinessResult> results, List<String> coveredKinds, boolean truncated) {}
     public record Summary(List<Row> rows, Long confirmedResults) {}
+    public record Person(long userId, String username, String role, boolean enabled) {}
+    public record OperationCount(long userId, long confirmed, long accepted, long rejected) {}
+    public record PersonActivity(long userId, String username, String role, boolean enabled,
+                                 long recentMs, long quietMs, long unclassifiedMs, Long firstSeen, Long lastSeen,
+                                 long confirmed, long accepted, long rejected) {}
+    public record HourActivity(int hour, long recentMs, long quietMs, long unclassifiedMs) {}
+    public record Overview(List<PersonActivity> people, List<Row> rows, List<HourActivity> hourly,
+                           int idleMinutes, Instant observedAt) {}
 }

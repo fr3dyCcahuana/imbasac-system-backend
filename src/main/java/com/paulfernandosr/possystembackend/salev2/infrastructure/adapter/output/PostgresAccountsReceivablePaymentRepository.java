@@ -15,7 +15,7 @@ public class PostgresAccountsReceivablePaymentRepository implements AccountsRece
     private final JdbcClient jdbcClient;
 
     @Override
-    public void insert(Long arId, BigDecimal amount, String method, LocalDateTime paidAt, String note) {
+    public Long insert(Long arId, BigDecimal amount, String method, LocalDateTime paidAt, String note) {
         String sql = """
             INSERT INTO accounts_receivable_payment(
               ar_id,
@@ -23,12 +23,12 @@ public class PostgresAccountsReceivablePaymentRepository implements AccountsRece
               method,
               paid_at,
               note
-            ) VALUES (?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?) RETURNING id
         """;
 
-        jdbcClient.sql(sql)
+        return jdbcClient.sql(sql)
                 .params(arId, amount, method, paidAt, note)
-                .update();
+                .query(Long.class).single();
     }
 
     @Override

@@ -85,11 +85,7 @@ public class RegisterPurchaseWithStockService implements CreatePurchaseUseCase {
         created.setUpdatedBy(actor);
         created.setStockEntryStatus(PurchaseStockEntryService.STATUS_PENDING);
 
-        if (stockEntryService.isDueForStockEntry(created)) {
-            return stockEntryService.loadStockIfPending(created.getId(), actor);
-        }
-
-        // 3) Registrar stock + seriales (si aplica)
+        // Persist identities before the stock loader reloads this purchase from the database.
         for (PurchaseItem item : created.getItems()) {
             ProductFlags flags = ctx.flagsByProductId.get(item.getProductId());
             if (flags == null) continue;
@@ -106,7 +102,11 @@ public class RegisterPurchaseWithStockService implements CreatePurchaseUseCase {
             }
         }
 
-        return created;
+        if (stockEntryService.isDueForStockEntry(created)) {
+            return stockEntryService.loadStockIfPending(created.getId(), actor);
+        }
+        return purchaseRepository.findByIdWithItems(created.getId()).orElseThrow(() ->
+                new PurchaseApiException(500, "PURCHASE_NOT_FOUND_AFTER_CREATE", "No se pudo comprobar la compra registrada."));
     }
 
     // ---------------------------------------------------------------------
