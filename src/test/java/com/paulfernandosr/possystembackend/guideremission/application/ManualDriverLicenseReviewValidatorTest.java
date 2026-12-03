@@ -25,7 +25,19 @@ class ManualDriverLicenseReviewValidatorTest {
         var g = guide(); g.getDriverLicenseManualReview().setPoints(100); assertThrows(InvalidGuideRemissionException.class, () -> ManualDriverLicenseReviewValidator.validate(g));
         var expired = guide(); expired.getDriverLicenseManualReview().setValidUntil("2020-01-01"); assertThrows(InvalidGuideRemissionException.class, () -> ManualDriverLicenseReviewValidator.validate(expired));
         var suspended = guide(); suspended.getDriverLicenseManualReview().setStatus("SUSPENDIDA"); assertThrows(InvalidGuideRemissionException.class, () -> ManualDriverLicenseReviewValidator.validate(suspended));
-        var missing = guide(); missing.getDriverLicenseManualReview().setNotes(" "); assertThrows(InvalidGuideRemissionException.class, () -> ManualDriverLicenseReviewValidator.validate(missing));
+        var missing = guide(); missing.getDriverLicenseManualReview().setLicenseNumber(" "); assertThrows(InvalidGuideRemissionException.class, () -> ManualDriverLicenseReviewValidator.validate(missing));
+    }
+    @Test void acceptsTheMinimalDeclarationWithoutInventingMtcDetails() {
+        var g = guide(); var r = g.getDriverLicenseManualReview();
+        r.setCategory(null); r.setStatus(null); r.setValidUntil(null); r.setPoints(null); r.setRestrictions(null); r.setNotes(null);
+        assertDoesNotThrow(() -> ManualDriverLicenseReviewValidator.validate(g));
+        assertNull(r.getPoints()); assertNull(r.getStatus()); assertNull(r.getValidUntil());
+    }
+    @Test void rejectsMalformedProvidedDatesAndOversizedOptionalDetails() {
+        var invalid = guide(); invalid.getDriverLicenseManualReview().setValidUntil("2099-02-31");
+        assertThrows(InvalidGuideRemissionException.class, () -> ManualDriverLicenseReviewValidator.validate(invalid));
+        var oversized = guide(); oversized.getDriverLicenseManualReview().setNotes("x".repeat(1001));
+        assertThrows(InvalidGuideRemissionException.class, () -> ManualDriverLicenseReviewValidator.validate(oversized));
     }
     @Test void readsManualInputButNeverSerializesInternalReviewToSunat() throws Exception {
         var mapper = new ObjectMapper();
