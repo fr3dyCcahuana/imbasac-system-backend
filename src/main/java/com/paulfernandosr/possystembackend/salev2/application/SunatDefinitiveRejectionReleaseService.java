@@ -47,7 +47,7 @@ public class SunatDefinitiveRejectionReleaseService {
         releaseSerialUnits(items);
         releaseSaleStock(items);
         releaseInternalProformaStock(sale.getSourceProformaId());
-        reopenSourceProforma(sale.getSourceProformaId(), saleId);
+        // La proforma ya originó esta venta. Un rechazo no habilita otra conversión.
 
         String note = "ANULADA AUTOMATICAMENTE POR RECHAZO DEFINITIVO SUNAT";
         if (reason != null && !reason.isBlank()) {
@@ -141,28 +141,6 @@ public class SunatDefinitiveRejectionReleaseService {
                     nz(balance.getAverageCost(), unitCost)
             );
         }
-    }
-
-    private void reopenSourceProforma(Long sourceProformaId, Long saleId) {
-        if (sourceProformaId == null) {
-            return;
-        }
-
-        String sql = """
-            UPDATE proforma
-               SET status = 'PENDIENTE',
-                   converted_sale_id = NULL,
-                   converted_at = NULL,
-                   converted_by = NULL,
-                   updated_at = NOW()
-             WHERE id = ?
-               AND converted_sale_id = ?
-               AND status = 'CONVERTIDA'
-        """;
-
-        jdbcClient.sql(sql)
-                .params(sourceProformaId, saleId)
-                .update();
     }
 
     private boolean hasCompositionRollbackManagedElsewhere(Long saleId) {

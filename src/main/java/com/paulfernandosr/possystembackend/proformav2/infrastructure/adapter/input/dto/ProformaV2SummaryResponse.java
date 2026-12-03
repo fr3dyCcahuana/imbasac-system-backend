@@ -39,6 +39,7 @@ public class ProformaV2SummaryResponse {
 
     // Comprobante electrónico generado al convertir (cuando aplica)
     private String saleDocType;
+    private String saleSunatStatus;
     private String saleSeries;
     private Long saleNumber;
 }

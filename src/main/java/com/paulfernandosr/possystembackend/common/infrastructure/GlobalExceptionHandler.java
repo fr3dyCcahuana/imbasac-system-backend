@@ -118,7 +118,9 @@ public class GlobalExceptionHandler {
         log.error("GlobalExceptionHandler:handleRuntimeException", exception);
 
         return ResponseEntity.internalServerError()
-                .body(ErrorResponse.internalServerError(exception));
+                .body(ErrorResponse.builder().status(500)
+                        .error("No se pudo completar la operación. Vuelve a consultar su estado antes de intentarlo nuevamente; si el problema continúa, avisa a administración.")
+                        .timestamp(LocalDateTime.now()).build());
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

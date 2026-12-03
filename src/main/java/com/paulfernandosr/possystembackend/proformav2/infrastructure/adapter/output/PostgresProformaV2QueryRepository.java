@@ -61,6 +61,7 @@ public class PostgresProformaV2QueryRepository implements ProformaV2QueryReposit
                 r.name AS cb_role_name,
                 (p.edited_at IS NOT NULL) AS edited,
                 s.doc_type AS sale_doc_type,
+                s.sunat_status AS sale_sunat_status,
                 s.series AS sale_series,
                 s.number AS sale_number
               FROM proforma p
@@ -101,6 +102,7 @@ public class PostgresProformaV2QueryRepository implements ProformaV2QueryReposit
                 .createdByRoleName(rs.getString("cb_role_name"))
                 .edited(rs.getBoolean("edited"))
                 .saleDocType(rs.getString("sale_doc_type"))
+                .saleSunatStatus(rs.getString("sale_sunat_status"))
                 .saleSeries(rs.getString("sale_series"))
                 .saleNumber((Long) rs.getObject("sale_number"))
                 .build();

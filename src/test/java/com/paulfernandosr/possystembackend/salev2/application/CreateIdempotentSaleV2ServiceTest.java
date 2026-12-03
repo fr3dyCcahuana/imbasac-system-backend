@@ -173,6 +173,11 @@ class CreateIdempotentSaleV2ServiceTest {
         assertThat(rejection.getStatusCode().value()).isEqualTo(400);
         assertThat(rejection.getBody().getSaleOperationRejected()).isTrue();
         assertThat(rejection.getBody().getIdempotencyKey()).isEqualTo(key.toString());
+        var unexpected = handler.handleRuntimeException(new RuntimeException("PreparedStatementCallback SQL secret-db-detail"));
+        assertThat(unexpected.getStatusCode().value()).isEqualTo(500);
+        assertThat(unexpected.getBody().getCause()).isNull();
+        assertThat(unexpected.getBody().getError()).doesNotContain("SQL", "secret-db-detail");
+        assertThat(unexpected.getBody().getSaleOperationRejected()).isNull();
     }
 
     private static SaleV2CreateRequest request() {

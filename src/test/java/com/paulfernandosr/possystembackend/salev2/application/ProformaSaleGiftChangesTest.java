@@ -37,6 +37,21 @@ class ProformaSaleGiftChangesTest {
     private ProductStockReservationRepository reservations;
     private List<ProformaItem> originalItems;
 
+    @Test void reopenedLegacyProformaCannotGenerateAnotherSale() {
+        when(sales.findBySourceProformaId(50L)).thenReturn(Optional.of(
+            new SaleV2Repository.SourceProformaSale(7042L,"F003",1300L,"ANULADA","RECHAZADO")));
+        assertThatThrownBy(() -> service.create(request,"seller"))
+            .isInstanceOf(InvalidSaleV2Exception.class).hasMessageContaining("F003-1300").hasMessageContaining("Copiar");
+        verifyNoInteractions(stock, reservations);
+        assertThat(mockingDetails(sales).getInvocations()).noneMatch(call -> call.getMethod().getName().equals("insertSale"));
+    }
+
+    @Test void convertedProformaExplainsHowToContinueWithoutAnotherConversion() {
+        original.setStatus(ProformaStatus.CONVERTIDA);
+        assertThatThrownBy(() -> service.create(request,"seller")).hasMessageContaining("Copiar como nueva proforma");
+        verifyNoInteractions(stock, reservations);
+    }
+
     @BeforeEach void setup() throws Exception {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
             "seller", null, List.of(new SimpleGrantedAuthority("MANAGE_SALES"))));
