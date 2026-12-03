@@ -334,12 +334,12 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
 
         if (request.getPaymentType() == PaymentType.CREDITO) {
             if (request.getCustomerId() == null) {
-                throw new InvalidSaleV2Exception("customerId es obligatorio en CREDITO.");
+                throw new InvalidSaleV2Exception("Selecciona un cliente registrado para guardar la venta a crédito.");
             }
 
             if (dueDate == null) {
                 if (creditDays == null || creditDays <= 0) {
-                    throw new InvalidSaleV2Exception("creditDays debe ser > 0 cuando dueDate no se envía.");
+                    throw new InvalidSaleV2Exception("Indica los días de crédito o una fecha de vencimiento posterior a la emisión.");
                 }
                 dueDate = issueDate.plusDays(creditDays);
             } else {
@@ -348,11 +348,14 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
                 } else {
                     LocalDate expected = issueDate.plusDays(creditDays);
                     if (!expected.equals(dueDate)) {
-                        throw new InvalidSaleV2Exception("dueDate no coincide con issueDate + creditDays.");
+                        throw new InvalidSaleV2Exception("La fecha de vencimiento no coincide con la fecha de emisión más los días de crédito. Revisa ambos datos.");
                     }
                 }
             }
 
+            if (creditDays == null || creditDays <= 0 || dueDate == null || !dueDate.isAfter(issueDate) || totals.total.signum() <= 0) {
+                throw new InvalidSaleV2Exception("El crédito requiere un total a cobrar mayor que cero, días positivos y vencimiento posterior a la emisión.");
+            }
             customerAccountRepository.ensureExists(request.getCustomerId());
             customerAccountRepository.recalculate(request.getCustomerId());
 
@@ -592,7 +595,17 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
 
         if (proforma.getStatus() != ProformaStatus.PENDIENTE) {
             throw new InvalidSaleV2Exception("La proforma Nro " + proformaNumber
-                    + " no está PENDIENTE. Estado actual: " + proforma.getStatus());
+                    + " no está disponible para convertir. Estado: " + proforma.getStatus()
+                    + ". Consulta la venta original o utiliza Copiar como nueva proforma.");
+        }
+
+        saleV2Repository.findBySourceProformaId(proforma.getId()).ifPresent(previous -> {
+            throw new InvalidSaleV2Exception("La proforma Nro " + proformaNumber + " ya originó el comprobante "
+                    + previous.series() + "-" + previous.number() + ". No se puede convertir nuevamente, incluso si fue rechazado por SUNAT. "
+                    + "Consulta la venta original o utiliza Copiar como nueva proforma.");
+        });
+        if (proforma.getConvertedSaleId() != null) {
+            throw new InvalidSaleV2Exception("La proforma ya tiene una venta asociada. Solicita revisar su estado antes de convertirla o copia el pedido a una nueva proforma.");
         }
 
         return proforma;

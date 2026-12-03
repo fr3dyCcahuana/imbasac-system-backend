@@ -22,6 +22,22 @@ public class DocumentRequest {
     @JsonProperty("items")
     private Collection<Item> items;
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonProperty("cuotas")
+    private Collection<Installment> installments;
+
+    @Getter
+    @Setter
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class Installment {
+        @JsonProperty("monto")
+        private String amount;
+        @JsonProperty("fecha_cuota")
+        private String dueDate;
+    }
+
     @Getter
     @Setter
     @Builder

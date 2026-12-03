@@ -265,4 +265,67 @@ class AdminEditFiscalGiftTest {
         verifyNoInteractions(cash);
 
     }
+    @ParameterizedTest @ValueSource(strings={"NO_GRAVADA", "GRAVADA"})
+    void convertsCashToCreditWithGiftsAndOnlyFinancesThePayableGoods(String tax) {
+        current.setCustomerId(80L); current.setTotal(new BigDecimal("100"));
+        var body = request(true, TaxStatus.valueOf(tax));
+        body.setPaymentType(PaymentType.CREDITO); body.setPayment(null);
+        body.setCreditDays(15); body.setDueDate(current.getIssueDate().plusDays(15));
+        when(dep(AccountsReceivableRepository.class).insert(any(),any(),any(),any(),any(),any(),any(),any())).thenReturn(300L);
+        var response = service.edit(61L, body, "seller");
+        BigDecimal expected = new BigDecimal(tax.equals("GRAVADA") ? "118" : "100");
+        assertThat(response.getPaymentType()).isEqualTo(PaymentType.CREDITO);
+        assertThat(response.getAccountsReceivableId()).isEqualTo(300L);
+        verify(sales).updatePaymentTypeForAdminEdit(61L, "CREDITO");
+        verify(cash).subtractSaleIncomeAndDiscount(12L, new BigDecimal("100"), BigDecimal.ZERO);
+        verify(cash, never()).addSaleIncomeAndDiscount(any(),any(),any());
+        verify(payments).deleteBySaleId(61L); verify(payments,never()).insert(any(),any(),any());
+        verify(dep(AccountsReceivableRepository.class)).insert(eq(61L),eq(80L),any(),eq(body.getDueDate()),argThat(v -> v.compareTo(expected)==0),eq(BigDecimal.ZERO),argThat(v -> v.compareTo(expected)==0),anyString());
+    }
+    @Test void convertsUnpaidCreditToCashWithoutSubtractingCashThatWasNeverCollected() {
+        current.setPaymentType("CREDITO"); current.setCustomerId(80L); current.setTotal(new BigDecimal("100"));
+        when(dep(AccountsReceivableRepository.class).lockBySaleId(61L)).thenReturn(AccountsReceivableRepository.LockedAr.builder().id(300L).paidAmount(BigDecimal.ZERO).build());
+        var body=request(true, TaxStatus.NO_GRAVADA); body.setPaymentType(PaymentType.CONTADO);
+        var response=service.edit(61L,body,"seller");
+        assertThat(response.getAccountsReceivableId()).isNull();
+        verify(dep(AccountsReceivableRepository.class)).deleteBySaleId(61L);
+        verify(sales).updatePaymentTypeForAdminEdit(61L,"CONTADO");
+        verify(cash).addSaleIncomeAndDiscount(eq(12L),argThat(v -> v.compareTo(new BigDecimal("100"))==0),any());
+        verify(cash,never()).subtractSaleIncomeAndDiscount(any(),any(),any());
+        verify(payments).insert(eq(61L),eq("EFECTIVO"),argThat(v -> v.compareTo(new BigDecimal("100"))==0));
+    }
+    @Test void repeatedCashToCreditEditDoesNotCreateTwoDebtsOrReverseTheCashTwice() {
+        current.setCustomerId(80L); current.setTotal(new BigDecimal("100"));
+        var body=request(true,TaxStatus.NO_GRAVADA);body.setPaymentType(PaymentType.CREDITO);body.setPayment(null);body.setCreditDays(15);
+        var ar=new java.util.concurrent.atomic.AtomicReference<AccountsReceivableRepository.LockedAr>();
+        when(dep(AccountsReceivableRepository.class).lockBySaleId(61L)).thenAnswer(call -> ar.get());
+        when(dep(AccountsReceivableRepository.class).insert(any(),any(),any(),any(),any(),any(),any(),any())).thenAnswer(call -> { ar.set(AccountsReceivableRepository.LockedAr.builder().id(300L).paidAmount(BigDecimal.ZERO).build()); return 300L; });
+        doAnswer(call -> { current.setPaymentType(call.getArgument(1)); return null; }).when(sales).updatePaymentTypeForAdminEdit(any(),any());
+        service.edit(61L,body,"seller");service.edit(61L,body,"seller");
+        verify(dep(AccountsReceivableRepository.class),times(1)).insert(any(),any(),any(),any(),any(),any(),any(),any());
+        verify(cash,times(1)).subtractSaleIncomeAndDiscount(any(),any(),any());
+        verify(dep(AccountsReceivableRepository.class),times(1)).updateBySaleId(any(),any(),any(),any(),any(),any(),any(),any());
+    }
+    @Test void creditWithPaymentsCannotBeConvertedOrEdited() {
+        current.setPaymentType("CREDITO");current.setCustomerId(80L);
+        when(dep(AccountsReceivableRepository.class).lockBySaleId(61L)).thenReturn(AccountsReceivableRepository.LockedAr.builder().id(300L).paidAmount(BigDecimal.ONE).build());
+        var body=request(true,TaxStatus.NO_GRAVADA);body.setPaymentType(PaymentType.CONTADO);
+        assertThatThrownBy(() -> service.edit(61L,body,"seller")).hasMessageContaining("abonos");
+        verifyNoInteractions(stocks,payments,cash);verify(sales,never()).updatePaymentTypeForAdminEdit(any(),any());
+    }
+    @Test void closedOriginalCashSessionPreventsPaymentTypeConversion() {
+        current.setCustomerId(80L);current.setTotal(new BigDecimal("100"));
+        var body=request(true,TaxStatus.NO_GRAVADA);body.setPaymentType(PaymentType.CREDITO);body.setCreditDays(15);body.setPayment(null);
+        doThrow(new InvalidSaleV2Exception("Caja cerrada")).when(cash).subtractSaleIncomeAndDiscount(any(),any(),any());
+        assertThatThrownBy(() -> service.edit(61L,body,"seller")).hasMessageContaining("caja original").hasMessageContaining("No se guardaron");
+        verify(dep(AccountsReceivableRepository.class),never()).insert(any(),any(),any(),any(),any(),any(),any(),any());
+    }
+    @Test void creditWithoutPositiveDueDateOrRegisteredCustomerStopsBeforeStock() {
+        var body=request(true,TaxStatus.NO_GRAVADA);body.setPaymentType(PaymentType.CREDITO);body.setCreditDays(15);
+        assertThatThrownBy(() -> service.edit(61L,body,"seller")).hasMessageContaining("cliente registrado");
+        current.setCustomerId(80L);body.setDueDate(current.getIssueDate());body.setCreditDays(0);
+        assertThatThrownBy(() -> service.edit(61L,body,"seller")).hasMessageContaining("crédito");
+        verify(stocks,never()).decreaseOnHandOrFail(any(),any()); verify(stocks,never()).increaseOnHand(any(),any()); verifyNoInteractions(payments,cash);
+    }
+
 }

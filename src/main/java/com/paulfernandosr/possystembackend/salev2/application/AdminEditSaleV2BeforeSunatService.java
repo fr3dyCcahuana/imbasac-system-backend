@@ -75,7 +75,9 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         }
 
         DocType docType = DocType.valueOf(current.getDocType());
-        PaymentType paymentType = PaymentType.valueOf(current.getPaymentType());
+        PaymentType originalPaymentType = PaymentType.valueOf(current.getPaymentType());
+        PaymentType paymentType = request.getPaymentType() != null ? request.getPaymentType() : originalPaymentType;
+        boolean paymentTypeChanged = paymentType != originalPaymentType;
         PriceList priceList = request.getPriceList() != null
                 ? request.getPriceList()
                 : PriceList.valueOf(current.getPriceList());
@@ -106,7 +108,7 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         }
 
         AccountsReceivableRepository.LockedAr currentAr = null;
-        if (paymentType == PaymentType.CREDITO) {
+        if (originalPaymentType == PaymentType.CREDITO) {
             currentAr = accountsReceivableRepository.lockBySaleId(saleId);
             if (currentAr == null) {
                 throw new InvalidSaleV2Exception("La venta a crédito no tiene cuenta por cobrar asociada.");
@@ -146,6 +148,16 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
             }
         }
         boolean freeTransfer = "21".equals(giftCode) && totals.total.signum() == 0;
+        boolean conversionMovesCash = paymentTypeChanged &&
+                ((originalPaymentType == PaymentType.CONTADO && nz(current.getTotal()).signum() > 0)
+                  || (paymentType == PaymentType.CONTADO && !freeTransfer && totals.total.signum() > 0));
+        if (conversionMovesCash && current.getSaleSessionId() == null) {
+            throw new InvalidSaleV2Exception("No se puede cambiar el tipo de pago: la venta no tiene caja de origen para ajustar el cobro. Solicita su revisión a administración.");
+        }
+        if (paymentTypeChanged && originalPaymentType == PaymentType.CONTADO && accountsReceivableRepository.lockBySaleId(saleId) != null) {
+            throw new InvalidSaleV2Exception("La venta al contado tiene una cuenta por cobrar inesperada. Solicita conciliación a administración antes de cambiar el pago.");
+        }
+
 
         CustomerDocument normalizedCustomer = normalizeCustomerForDocumentRules(
                 docType, customerDocType, customerDocNumber, customerName, totals
@@ -169,8 +181,8 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         LocalDate dueDate = current.getDueDate();
 
         if (paymentType == PaymentType.CREDITO) {
-            if (customerId == null) {
-                throw new InvalidSaleV2Exception("customerId es obligatorio en CREDITO.");
+            if (customerId == null || "GEN".equals(customerDocType) || (request.getCustomerDocNumber() != null && !Objects.equals(request.getCustomerDocNumber(), current.getCustomerDocNumber()) && request.getCustomerId() == null)) {
+                throw new InvalidSaleV2Exception("Selecciona un cliente registrado para guardar la venta a crédito.");
             }
 
             creditDays = request.getCreditDays() != null ? request.getCreditDays() : current.getCreditDays();
@@ -178,7 +190,7 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
 
             if (dueDate == null) {
                 if (creditDays == null || creditDays <= 0) {
-                    throw new InvalidSaleV2Exception("creditDays debe ser > 0 cuando dueDate no se envía.");
+                    throw new InvalidSaleV2Exception("Indica los días de crédito o una fecha de vencimiento posterior a la emisión.");
                 }
                 dueDate = issueDate.plusDays(creditDays);
             } else {
@@ -187,11 +199,14 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
                 } else {
                     LocalDate expected = issueDate.plusDays(creditDays);
                     if (!expected.equals(dueDate)) {
-                        throw new InvalidSaleV2Exception("dueDate no coincide con issueDate + creditDays.");
+                        throw new InvalidSaleV2Exception("La fecha de vencimiento no coincide con la fecha de emisión más los días de crédito. Revisa ambos datos.");
                     }
                 }
             }
 
+            if (creditDays == null || creditDays <= 0 || dueDate == null || !dueDate.isAfter(issueDate) || totals.total.signum() <= 0) {
+                throw new InvalidSaleV2Exception("El crédito requiere un total a cobrar mayor que cero, días de crédito positivos y vencimiento posterior a la emisión.");
+            }
             customerAccountRepository.ensureExists(customerId);
             customerAccountRepository.recalculate(customerId);
         } else {
@@ -307,6 +322,8 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
                 request.getEditReason().trim()
         );
 
+        if (paymentTypeChanged) saleV2Repository.updatePaymentTypeForAdminEdit(saleId, paymentType.name());
+
         if (hasFiscalGifts || hadFiscalGifts || current.getGiftContext() != null) saleV2Repository.saveGiftContext(saleId, request.getGiftContext());
         Map<String, Object> afterSnapshot = buildAfterSnapshot(
                 current,
@@ -346,10 +363,26 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         );
 
         Long arId = null;
+        if (paymentTypeChanged) {
+            try {
+                if (originalPaymentType == PaymentType.CONTADO && nz(current.getTotal()).signum() > 0) {
+                    saleSessionAccumulatorRepository.subtractSaleIncomeAndDiscount(current.getSaleSessionId(), nz(current.getTotal()), nz(current.getDiscountTotal()));
+                }
+                if (paymentType == PaymentType.CONTADO && !freeTransfer) {
+                    saleSessionAccumulatorRepository.addSaleIncomeAndDiscount(current.getSaleSessionId(), totals.total, totals.discountTotal);
+                }
+            } catch (InvalidSaleV2Exception ex) {
+                throw new InvalidSaleV2Exception("No se puede cambiar el tipo de pago porque la caja original está cerrada o no disponible. No se guardaron los cambios. Revisa la caja con administración.");
+            }
+        }
         if (paymentType == PaymentType.CONTADO) {
+            if (currentAr != null) {
+                accountsReceivableRepository.deleteBySaleId(saleId);
+                if (current.getCustomerId() != null) customerAccountRepository.recalculate(current.getCustomerId());
+            }
             salePaymentRepository.deleteBySaleId(saleId);
             if (!freeTransfer) salePaymentRepository.insert(saleId, request.getPayment().getMethod().name(), totals.total);
-            if ((hasFiscalGifts || hadFiscalGifts) && current.getSaleSessionId() != null
+            if (!paymentTypeChanged && (hasFiscalGifts || hadFiscalGifts) && current.getSaleSessionId() != null
                     && (nz(current.getTotal()).compareTo(totals.total) != 0
                         || nz(current.getDiscountTotal()).compareTo(totals.discountTotal) != 0)) {
                 try {
@@ -361,17 +394,13 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
             }
         } else {
             String arStatus = (dueDate != null && dueDate.isBefore(LocalDate.now())) ? "VENCIDO" : "PENDIENTE";
-            accountsReceivableRepository.updateBySaleId(
-                    saleId,
-                    customerId,
-                    issueDate,
-                    dueDate,
-                    totals.total,
-                    BigDecimal.ZERO,
-                    totals.total,
-                    arStatus
-            );
-            arId = currentAr.getId();
+            if (currentAr == null) {
+                salePaymentRepository.deleteBySaleId(saleId);
+                arId = accountsReceivableRepository.insert(saleId, customerId, issueDate, dueDate, totals.total, BigDecimal.ZERO, totals.total, arStatus);
+            } else {
+                accountsReceivableRepository.updateBySaleId(saleId, customerId, issueDate, dueDate, totals.total, BigDecimal.ZERO, totals.total, arStatus);
+                arId = currentAr.getId();
+            }
             customerAccountRepository.touchLastSaleAt(customerId);
             customerAccountRepository.recalculate(customerId);
         }

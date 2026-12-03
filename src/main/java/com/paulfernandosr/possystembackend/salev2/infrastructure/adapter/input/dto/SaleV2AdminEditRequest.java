@@ -40,6 +40,7 @@ public class SaleV2AdminEditRequest {
     private BigDecimal igvRate;
     private Boolean igvIncluded;
 
+    private PaymentType paymentType;
     private Integer creditDays;
     private LocalDate dueDate;
 

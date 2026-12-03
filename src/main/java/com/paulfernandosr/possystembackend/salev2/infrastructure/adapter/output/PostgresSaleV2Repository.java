@@ -8,6 +8,9 @@ import org.springframework.stereotype.Repository;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
+import org.springframework.dao.DuplicateKeyException;
+import com.paulfernandosr.possystembackend.salev2.domain.exception.InvalidSaleV2Exception;
 
 @Repository
 @RequiredArgsConstructor
@@ -30,9 +33,24 @@ public class PostgresSaleV2Repository implements SaleV2Repository {
          WHERE id = ?
         """;
 
-        return jdbcClient.sql(sql)
+        try {
+            return jdbcClient.sql(sql)
                 .params(proformaId, saleId)
                 .update();
+        } catch (DuplicateKeyException conflict) {
+            if (conflict.getMostSpecificCause().getMessage() != null
+                    && conflict.getMostSpecificCause().getMessage().contains("ux_sale_source_proforma_id")) {
+                throw new InvalidSaleV2Exception("La proforma ya originó otra venta. Consulta el comprobante original o copia el pedido a una nueva proforma.");
+            }
+            throw conflict;
+        }
+    }
+
+    @Override
+    public Optional<SourceProformaSale> findBySourceProformaId(Long proformaId) {
+        return jdbcClient.sql("SELECT id, series, number, status, sunat_status FROM sale WHERE source_proforma_id = ?")
+                .param(proformaId).query((rs, row) -> new SourceProformaSale(rs.getLong("id"), rs.getString("series"),
+                        rs.getLong("number"), rs.getString("status"), rs.getString("sunat_status"))).optional();
     }
 
     @Override
@@ -343,6 +361,13 @@ public class PostgresSaleV2Repository implements SaleV2Repository {
         jdbcClient.sql(sql)
                 .param(saleId)
                 .update();
+    }
+
+    @Override
+    public void updatePaymentTypeForAdminEdit(Long saleId, String paymentType) {
+        int changed = jdbcClient.sql("UPDATE sale SET payment_type = ?, updated_at = NOW() WHERE id = ? AND status = 'EMITIDA'")
+                .params(paymentType, saleId).update();
+        if (changed != 1) throw new com.paulfernandosr.possystembackend.salev2.domain.exception.InvalidSaleV2Exception("La venta cambió mientras se editaba. Recarga su detalle antes de continuar.");
     }
 
     @Override

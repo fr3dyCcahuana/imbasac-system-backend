@@ -73,9 +73,10 @@ public class FiscalGiftPolicy {
     }
 
     public static void validateDocument(String code, PaymentType paymentType, BigDecimal total, boolean hasPaidGoods) {
-        if (paymentType != PaymentType.CONTADO) throw new InvalidSaleV2Exception("Selecciona Contado. Este flujo de obsequios todavía no admite crédito.");
+        if (paymentType == null) throw new InvalidSaleV2Exception("Selecciona Contado o Crédito.");
+        if (paymentType == PaymentType.CREDITO && (total == null || total.signum() <= 0)) throw new InvalidSaleV2Exception("Una entrega sin cobro no genera crédito. Selecciona Sin cobro / Contado.");
         if (BONIFICATION_CODE.equals(code)) {
-            requireMixedCashSale(paymentType, total);
+            requireMixedSale(paymentType, total);
             if (!hasPaidGoods) throw new InvalidSaleV2Exception("Agrega un bien facturable con importe a cobrar para justificar la bonificación.");
         } else if (!AMAZON_EXEMPT_CODE.equals(code)) throw new InvalidSaleV2Exception("El tratamiento fiscal del obsequio no es válido.");
     }
@@ -122,10 +123,8 @@ public class FiscalGiftPolicy {
         }
     }
 
-    public static void requireMixedCashSale(PaymentType paymentType, BigDecimal total) {
-        if (paymentType != PaymentType.CONTADO) {
-            throw new InvalidSaleV2Exception("La bonificación SUNAT está disponible para operaciones al contado.");
-        }
+    public static void requireMixedSale(PaymentType paymentType, BigDecimal total) {
+        if (paymentType == null) throw new InvalidSaleV2Exception("Selecciona Contado o Crédito para la bonificación.");
         if (total == null || total.setScale(2, RoundingMode.HALF_UP).signum() <= 0) {
             throw new InvalidSaleV2Exception("La bonificación debe acompañar una venta con un total a cobrar mayor a cero.");
         }

@@ -23,8 +23,10 @@ import static org.mockito.Mockito.*;
 
 class AmazonProformaFlowTest {
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"170101", "210308"})
-    void savesAllFreeProformaWithDeclarationAndExistingReservations(String deliveryUbigeo) throws Exception {
+    @org.junit.jupiter.params.provider.CsvSource({"170101,CONTADO,NO_GRAVADA,false", "210308,CONTADO,NO_GRAVADA,false",
+            "210308,CREDITO,NO_GRAVADA,true", "170101,CREDITO,GRAVADA,true", "170101,CONTADO,GRAVADA,true"})
+    void savesGiftsWithDeclarationAndExistingReservations(String deliveryUbigeo, PaymentType paymentType,
+                                                         TaxStatus taxStatus, boolean mixed) throws Exception {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
                 "seller",null,List.of(new SimpleGrantedAuthority("MANAGE_SALES"))));
         try {
@@ -41,16 +43,23 @@ class AmazonProformaFlowTest {
                 .thenReturn(com.paulfernandosr.possystembackend.proformav2.infrastructure.adapter.output.model.ProductSnapshot.builder()
                     .id(10L).sku("G10").name("Panetón").facturableSunat(true).affectsStock(true).manageBySerial(false).giftAllowed(true).build());
             var repository = (ProformaRepository)deps.get(ProformaRepository.class);
+            when(((com.paulfernandosr.possystembackend.proformav2.domain.port.output.ProductSnapshotRepository)deps.get(
+                com.paulfernandosr.possystembackend.proformav2.domain.port.output.ProductSnapshotRepository.class)).getById(20L))
+                .thenReturn(com.paulfernandosr.possystembackend.proformav2.infrastructure.adapter.output.model.ProductSnapshot.builder()
+                    .id(20L).sku("N20").name("Repuesto").priceA(new BigDecimal("100")).facturableSunat(true).affectsStock(true).manageBySerial(false).build());
             when(repository.create(any())).thenAnswer(call -> { Proforma p=call.getArgument(0);p.setId(20L);return p; });
-            var context=FiscalGiftContext.builder().affectationCode("21").amazonConfirmed(true)
+            var context=FiscalGiftContext.builder().affectationCode(taxStatus == TaxStatus.GRAVADA ? "31" : "21").amazonConfirmed(true)
                 .deliveryUbigeo(deliveryUbigeo).deliveryAddress("Dirección real de entrega confirmada").build();
             var request=CreateProformaV2Request.builder().stationId(1L).createdBy(7L).series("PF").priceList('A')
-                .issueDate("2026-11-28").customerName("Cliente").taxStatus(TaxStatus.NO_GRAVADA).igvRate(new BigDecimal("18"))
-                .paymentType(PaymentType.CONTADO).giftContext(context).items(List.of(CreateProformaV2Request.Item.builder()
+                .issueDate("2026-11-28").customerId(80L).customerName("Cliente").taxStatus(taxStatus).igvRate(new BigDecimal("18"))
+                .paymentType(paymentType).creditDays(paymentType == PaymentType.CREDITO ? 15 : null)
+                .dueDate(paymentType == PaymentType.CREDITO ? "2026-12-13" : null).giftContext(context).items(new ArrayList<>(List.of(CreateProformaV2Request.Item.builder()
                     .productId(10L).quantity("2").lineKind(LineKind.OBSEQUIO).giftReason("Entrega gratuita")
-                    .giftReferenceUnitValue(new BigDecimal("30")).build())).build();
+                    .giftReferenceUnitValue(new BigDecimal("30")).build()))).build();
+            if (mixed) request.getItems().add(CreateProformaV2Request.Item.builder().productId(20L).quantity("1")
+                    .lineKind(LineKind.VENDIDO).unitPriceOverride(new BigDecimal("100")).build());
             var response=service.create(request,"seller");
-            assertThat(response.getTotal()).isEqualByComparingTo("0");
+            assertThat(response.getTotal()).isEqualByComparingTo(mixed ? (taxStatus == TaxStatus.GRAVADA ? "118" : "100") : "0");
             assertThat(response.getGiftContext()).isEqualTo(context);
             assertThat(response.getItems().getFirst().getUnitPrice()).isEqualByComparingTo("0");
             verify((ProductStockReservationRepository)deps.get(ProductStockReservationRepository.class)).replaceActiveForProforma(20L,7L);

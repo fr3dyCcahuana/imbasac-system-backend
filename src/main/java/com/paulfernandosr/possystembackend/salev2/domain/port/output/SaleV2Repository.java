@@ -14,6 +14,10 @@ public interface SaleV2Repository {
 
     int updateSourceProformaId(Long saleId, Long proformaId);
 
+    java.util.Optional<SourceProformaSale> findBySourceProformaId(Long proformaId);
+
+    record SourceProformaSale(Long saleId, String series, Long number, String status, String sunatStatus) {}
+
     Long insertSale(Long stationId,
                     Long saleSessionId,
                     Long createdBy,
@@ -75,6 +79,8 @@ public interface SaleV2Repository {
     LockedEditableSale lockEditableById(Long saleId);
     List<SaleItemForVoid> findItemsBySaleId(Long saleId);
     void deleteItemsBySaleId(Long saleId);
+    void updatePaymentTypeForAdminEdit(Long saleId, String paymentType);
+
     void updateHeaderForAdminEdit(Long saleId,
                                   LocalDate issueDate,
                                   String priceList,

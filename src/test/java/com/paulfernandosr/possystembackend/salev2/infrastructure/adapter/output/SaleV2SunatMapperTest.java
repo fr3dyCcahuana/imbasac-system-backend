@@ -17,6 +17,44 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SaleV2SunatMapperTest {
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"FACTURA,21", "BOLETA,21", "FACTURA,31", "BOLETA,31"})
+    void creditMapsOneDueDateAndOnlyPayableGoods(String docType, String code) throws Exception {
+        var sale = sale();
+        sale.setDocType(docType); sale.setPaymentType("CREDITO");
+        sale.setDueDate(LocalDate.of(2026, 8, 15));
+        if (code.equals("21")) {
+            sale.setTaxStatus("NO_GRAVADA"); sale.setIgvAmount(BigDecimal.ZERO);
+            sale.setTotal(new BigDecimal("100.00"));
+        }
+        var gift = item("25101801"); gift.setLineKind("OBSEQUIO");
+        gift.setRevenueTotal(BigDecimal.ZERO); gift.setGiftAffectationCode(code);
+        gift.setGiftReferenceUnitValue(new BigDecimal("30.123456"));
+        var request = SaleV2SunatMapper.map(props(), sale, List.of(item("25101801"), gift));
+        assertThat(request.getSale().getPaymentMethodId()).isEqualTo("2");
+        assertThat(request.getSale().getDueDate()).isEqualTo("2026-08-15");
+        assertThat(request.getInstallments()).hasSize(1);
+        assertThat(request.getInstallments().iterator().next().getAmount())
+                .isEqualTo(code.equals("21") ? "100.00" : "118.00");
+        var json = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(request);
+        assertThat(json.path("cuotas").get(0).path("fecha_cuota").asText()).isEqualTo("2026-08-15");
+        assertThat(json.path("items").get(1).path("precio_base").asText()).isEqualTo("0.000000");
+        assertThat(json.path("items").get(1).path("valor_referencial_unitario").asText()).isEqualTo("30.123456");
+    }
+
+    @Test void creditWithoutValidDueDateStopsBeforePhpAndCashHasNoInstallments() {
+        var sale = sale(); sale.setPaymentType("CREDITO");
+        assertThatThrownBy(() -> SaleV2SunatMapper.map(props(), sale, List.of(item("25101801"))))
+                .isInstanceOf(InvalidSaleV2Exception.class).hasMessageContaining("vencimiento");
+        sale.setDueDate(sale.getIssueDate());
+        assertThatThrownBy(() -> SaleV2SunatMapper.map(props(), sale, List.of(item("25101801"))))
+                .isInstanceOf(InvalidSaleV2Exception.class);
+        sale.setPaymentType("CONTADO");
+        var cash = SaleV2SunatMapper.map(props(), sale, List.of(item("25101801")));
+        assertThat(cash.getSale().getPaymentMethodId()).isEqualTo("1");
+        assertThat(cash.getInstallments()).isNull();
+    }
+
     @Test
     void usesConfiguredSunatProductCodeWhenItExistsInCatalog25() {
         DocumentRequest request = SaleV2SunatMapper.map(

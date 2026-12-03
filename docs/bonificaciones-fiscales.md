@@ -1,6 +1,6 @@
 # Obsequios en proformas, facturas y boletas
 
-Actualizado el 28/11/2026. Contabilidad confirmó que la empresa emisora cumple los requisitos del beneficio de Amazonía. El operador sigue comprobando el destino real de cada entrega.
+Actualizado el 02/12/2026. Contabilidad confirmó que la empresa emisora cumple los requisitos del beneficio de Amazonía. El operador sigue comprobando el destino real de cada entrega.
 
 ## Reglas del sistema
 
@@ -14,13 +14,13 @@ Se conserva el selector general **Gravada / No gravada**.
 
 La categoría no activa estas reglas. **Permite obsequio** habilita **Agregar obsequio**; agregar normalmente el producto sigue siendo una venta a su precio. El obsequio fiscal también requiere **Facturable SUNAT**, movimiento de inventario y ausencia de serie/VIN. Un mismo SKU puede cobrarse y bonificarse en líneas separadas.
 
-Se admiten factura y boleta al contado, directas o desde proforma. No se habilitan crédito, productos con serie, regalos independientes fuera de la exoneración ni clasificación automática como retiro gravado 13. Las bonificaciones 31 anteriores, incluidas las guardadas junto con líneas 20, conservan su tratamiento. No se recalifican comprobantes emitidos.
+Se admiten factura y boleta al contado o a crédito, directas o desde proforma, con obsequios 21/31 junto con bienes cobrados. Una entrega exclusivamente gratuita 21 permanece Sin cobro / Contado y no genera cuenta por cobrar. No se habilitan productos con serie, regalos independientes fuera de la exoneración ni clasificación automática como retiro gravado 13. Las bonificaciones 31 anteriores, incluidas las guardadas junto con líneas 20, conservan su tratamiento. No se recalifican comprobantes emitidos.
 
 ## Pasos del operador
 
 1. Elegir el cliente y **Gravada** o **No gravada**, según la operación revisada con Contabilidad.
 2. Agregar los productos cobrados, si los hay. Pulsar **Agregar obsequio** en los gratuitos.
-3. Indicar cantidad positiva, motivo y **valor referencial unitario sin IGV**, en la moneda del documento, con hasta seis decimales. El botón de referencia permite usar el precio disponible; revisarlo antes de confirmar. Ese valor no se cobra.
+3. Indicar cantidad positiva, motivo y **valor referencial unitario sin IGV**, en la moneda del documento, con hasta seis decimales. En ventas y edición, pulsar el valor referencial abre un diálogo para ingresarlo o corregirlo; Aplicar valor lo conserva y Cancelar deja el anterior. Ese valor no se cobra.
 4. Para **No gravada**, completar la dirección real de entrega, seleccionar departamento, provincia y distrito, y confirmar la entrega y consumo íntegro en Amazonía. **Usar dirección seleccionada del cliente** copia la dirección como ayuda; no confirma automáticamente la operación.
 5. Revisar el total. Solo obsequios 21: **Sin cobro**, total 0.00 y sin medio de pago. Bonificaciones 31: debe existir una venta de bienes con importe positivo.
 6. Guardar la proforma o registrar la venta. La carga en ventas y la conversión conservan el distrito, la dirección y la confirmación de Amazonía guardados, incluso después de consultar nuevamente al cliente. Antes de registrar la venta, el operador puede agregar o retirar productos y obsequios, ajustar cantidades y completar o corregir el destino. El pedido final se valida nuevamente según Gravada/No gravada; al cambiar la condición tributaria se solicita una nueva declaración de Amazonía cuando corresponda. Se conserva la proforma original y su vínculo con la venta, sin sobrescribir sus líneas ni su declaración. Las reservas y el stock se validan con las cantidades finales, incluyendo los productos internos existentes. Una venta pendiente de confirmar por un corte de comunicación conserva su pedido exacto y su clave de reintento; no permite modificarlo hasta conciliar el resultado.
@@ -36,17 +36,17 @@ Los errores de registro/edición de proformas y del flujo de obsequios se presen
 | --- | --- |
 | Exoneración no habilitada | Administración revisa la propiedad de la empresa y el acceso a ventas. |
 | Falta confirmación, dirección o distrito | Completar el destino real y confirmar entrega y consumo íntegro. Cambiar la condición tributaria requiere confirmar nuevamente. |
-| Distrito no habilitado para Amazonía | Solicitar revisión a Administración/Contabilidad. No modificar la dirección para forzar la aceptación. |
+| Ubigeo de entrega inválido | Seleccionar un distrito existente y confirmar el destino real; el operador determina si corresponde el beneficio. |
 | Catálogo de destinos no disponible | Reabrir o volver a seleccionar departamento/provincia según el modal. |
 | Referencia vacía, cero o con demasiados decimales | Valor positivo sin IGV, hasta seis decimales. Cantidad por referencia debe redondear al menos a 0.01. |
 | Producto sin requisitos | Corregir sus indicadores o elegir un producto de almacén sin serie. |
 | Bonificación 31 sin venta cobrada | Agregar un bien facturable con importe positivo. |
 | Comprobante 21 sin cobro con línea normal a cero | Retirar esa línea o agregarla expresamente como obsequio si cumple requisitos. |
-| Obsequios a crédito | Seleccionar Contado; crédito no está habilitado en este flujo. |
+| Crédito con obsequios | Seleccionar un cliente registrado, días positivos y vencimiento coherente. La deuda incluye solo lo cobrado. Una entrega 21 de total cero debe quedar Sin cobro / Contado. |
 | Diferencias con la proforma | Recargar o corregir primero la proforma de origen. |
 | Stock insuficiente | Corregir cantidades mediante el diálogo de disponibilidad. Se suman unidades cobradas y gratuitas por producto. |
 
-El PHP privado valida de nuevo antes de generar XML. Un error de línea devuelve GIFT_VALIDATION_FAILED con explicación. Catálogo ausente devuelve SUNAT_CATALOG_UNAVAILABLE y sent_to_sunat=false: Administración revisa el archivo y se reemite la misma venta. Un error sin evidencia de que no se envió conserva el tratamiento incierto. La edición administrativa y las notas de crédito de ventas con obsequios fiscales mantienen su restricción existente.
+El PHP privado valida de nuevo antes de generar XML. Un error de línea devuelve GIFT_VALIDATION_FAILED con explicación. Catálogo ausente devuelve SUNAT_CATALOG_UNAVAILABLE y sent_to_sunat=false: Administración revisa el archivo y se reemite la misma venta. Un error sin evidencia de que no se envió conserva el tratamiento incierto. La edición antes de SUNAT admite agregar o retirar líneas, ajustar el valor referencial, elegir la dirección del cliente y cambiar Contado/Crédito. Copiar otra dirección requiere confirmar nuevamente Amazonía para 21; 31 no solicita esa declaración. No se editan ventas con abonos ni con envío SUNAT pendiente de resolver. Cambiar el pago ajusta la caja original y la cuenta por cobrar en la misma transacción; si la caja necesaria está cerrada, se rechaza sin guardar cambios. Una respuesta perdida exige volver a consultar la venta antes de editarla otra vez. Las notas de crédito conservan su restricción existente.
 
 ## Instalación coordinada
 
@@ -115,3 +115,7 @@ Las pruebas unitarias del registro usan repositorios simulados. La prueba JDBC c
 - [SUNAT: catálogos, afectaciones 21 y 31](https://www.sunat.gob.pe/legislacion/superin/2015/anexoB-255-2015.pdf).
 - [SUNAT: guía XML de boleta UBL 2.1](https://cpe.sunat.gob.pe/sites/default/files/inline-files/guia%2Bxml%2Bboleta%2Bversion%202-1%2B1%2B0_0_0%20%282%29.pdf).
 
+
+### Cambio de pago y referencia — 02/12/2026
+
+Esta corrección requiere actualizar Angular, el JAR y `libraries/BonificacionVenta.php` del PHP privado. No agrega columnas ni exige una migración nueva. El contrato Java→PHP ahora informa crédito, vencimiento y una cuota por el importe total cobrado, conforme al único vencimiento que registra este flujo. Los valores referenciales nunca se suman a esa cuota. Contado conserva su contrato habitual sin cuotas. Validar XML/CDR en pruebas antes de utilizar la emisión operativa.

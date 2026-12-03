@@ -38,6 +38,13 @@ public final class SaleV2SunatMapper {
                 ? sale.getIssueDate().atTime(baseDateTime.toLocalTime())
                 : baseDateTime;
 
+        boolean credit = "CREDITO".equalsIgnoreCase(sale.getPaymentType());
+        if (credit && (sale.getDueDate() == null
+                || !sale.getDueDate().isAfter(emissionDateTime.toLocalDate())
+                || nz(sale.getTotal()).signum() <= 0)) {
+            throw new InvalidSaleV2Exception("Revisa el crédito antes de emitir: necesita un importe por cobrar positivo y un vencimiento posterior a la emisión.");
+        }
+
         validateMotorcycleItems(items);
         var gifts = items.stream().filter(i -> "OBSEQUIO".equals(i.getLineKind())).toList();
         if (!gifts.isEmpty()) {
@@ -79,9 +86,9 @@ public final class SaleV2SunatMapper {
                         .number(String.valueOf(sale.getNumber()))
                         .issueDate(emissionDateTime.toLocalDate().format(DATE_FORMATTER))
                         .issueTime(emissionDateTime.toLocalTime().format(TIME_FORMATTER))
-                        .dueDate("")
+                        .dueDate(credit ? sale.getDueDate().format(DATE_FORMATTER) : "")
                         .currencyId(mapCurrencyCode(sale.getCurrency()))
-                        .paymentMethodId(PaymentMethod.CASH.getCode())
+                        .paymentMethodId(credit ? PaymentMethod.CREDIT.getCode() : PaymentMethod.CASH.getCode())
                         .totalTaxed(totalTaxed(sale).toPlainString())
                         .totalIgv(totalIgv(sale).toPlainString())
                         .amazonExemption(gifts.stream().anyMatch(i -> "21".equals(i.getGiftAffectationCode())) ? Boolean.TRUE : null)
@@ -92,6 +99,9 @@ public final class SaleV2SunatMapper {
                         .note(blankIfNull(sale.getNotes()))
                         .build())
                 .items(items.stream().map(i -> mapItem(i, sale)).toList())
+                .installments(credit ? List.of(DocumentRequest.Installment.builder()
+                        .amount(sale.getTotal().setScale(2, RoundingMode.HALF_UP).toPlainString())
+                        .dueDate(sale.getDueDate().format(DATE_FORMATTER)).build()) : null)
                 .build();
     }
 

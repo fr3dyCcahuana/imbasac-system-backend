@@ -36,8 +36,7 @@ class FiscalGiftPolicyTest {
                 .hasMessageContaining("módulo de ventas");
     }
     @Test void preventsCreditAndRoundedZeroReferenceBase() {
-        assertThatThrownBy(() -> FiscalGiftPolicy.requireMixedCashSale(PaymentType.CREDITO, BigDecimal.TEN))
-                .isInstanceOf(InvalidSaleV2Exception.class);
+        assertThatCode(() -> FiscalGiftPolicy.requireMixedSale(PaymentType.CREDITO, BigDecimal.TEN)).doesNotThrowAnyException();
         assertThatThrownBy(() -> FiscalGiftPolicy.requireValidQuantityAndBase(new BigDecimal("0.01"),new BigDecimal("0.000001")))
                 .isInstanceOf(InvalidSaleV2Exception.class);
         FiscalGiftPolicy.requireValidQuantityAndBase(new BigDecimal("3"), new BigDecimal("3.333333"));

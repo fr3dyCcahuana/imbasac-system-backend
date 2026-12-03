@@ -50,11 +50,11 @@ class ProformaGiftValidation {
 
     static void validateDocument(List<ProformaItem> items, PaymentType paymentType) {
         if (items.stream().noneMatch(i -> i.getLineKind() == LineKind.OBSEQUIO)) return;
-        if (paymentType != PaymentType.CONTADO ||
+        if (paymentType == null ||
                 items.stream().noneMatch(i -> i.getLineKind() != LineKind.OBSEQUIO &&
                         Boolean.TRUE.equals(i.getFacturableSunat()) && Boolean.TRUE.equals(i.getAffectsStock())
                         && i.getLineSubtotal().signum() > 0)) {
-            throw new InvalidProformaV2Exception("Selecciona Contado e incluye un bien facturable con importe a cobrar junto al obsequio.");
+            throw new InvalidProformaV2Exception("Selecciona Contado o Crédito e incluye un bien facturable con importe a cobrar junto al obsequio.");
         }
     }
 }

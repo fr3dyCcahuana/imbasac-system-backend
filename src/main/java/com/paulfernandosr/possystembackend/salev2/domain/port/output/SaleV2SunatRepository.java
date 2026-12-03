@@ -37,6 +37,7 @@ public interface SaleV2SunatRepository {
         private String series;
         private Long number;
         private LocalDate issueDate;
+        private LocalDate dueDate;
         private LocalDateTime createdAt;
         private String currency;
         private String customerDocType;

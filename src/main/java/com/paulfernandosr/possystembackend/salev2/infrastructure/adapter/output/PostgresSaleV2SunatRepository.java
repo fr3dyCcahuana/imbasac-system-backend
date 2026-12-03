@@ -24,6 +24,7 @@ public class PostgresSaleV2SunatRepository implements SaleV2SunatRepository {
                 s.series            AS series,
                 s.number            AS number,
                 s.issue_date        AS issue_date,
+                s.due_date          AS due_date,
                 s.created_at        AS created_at,
                 s.currency          AS currency,
                 s.customer_doc_type   AS customer_doc_type,
@@ -69,6 +70,7 @@ public class PostgresSaleV2SunatRepository implements SaleV2SunatRepository {
                         .series(rs.getString("series"))
                         .number(rs.getLong("number"))
                         .issueDate(rs.getDate("issue_date") != null ? rs.getDate("issue_date").toLocalDate() : null)
+                        .dueDate(rs.getDate("due_date") != null ? rs.getDate("due_date").toLocalDate() : null)
                         .createdAt(rs.getTimestamp("created_at") != null ? rs.getTimestamp("created_at").toLocalDateTime() : null)
                         .currency(rs.getString("currency"))
                         .customerDocType(rs.getString("customer_doc_type"))
