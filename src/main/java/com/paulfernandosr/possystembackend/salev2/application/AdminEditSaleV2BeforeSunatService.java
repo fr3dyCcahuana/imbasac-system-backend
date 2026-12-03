@@ -44,6 +44,8 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
     private final AccountsReceivablePaymentRepository accountsReceivablePaymentRepository;
     private final CustomerAccountRepository customerAccountRepository;
     private final ObjectMapper objectMapper;
+    private final FiscalGiftPolicy fiscalGiftPolicy;
+    private final SaleSessionAccumulatorRepository saleSessionAccumulatorRepository;
 
     private final CostPolicy costPolicy = CostPolicy.PROMEDIO;
 
@@ -116,6 +118,7 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         }
 
         List<SaleV2Repository.SaleItemForVoid> previousItems = saleV2Repository.findItemsBySaleId(saleId);
+
         List<Long> previousItemIds = previousItems.stream().map(SaleV2Repository.SaleItemForVoid::getId).toList();
 
         var previousSerials = productSerialUnitRepository.lockBySaleItemIds(previousItemIds);
@@ -127,6 +130,22 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
 
         List<ComputedLine> computedLines = buildComputedLines(request, docType, priceList, taxStatus, igvIncluded, igvRate);
         Totals totals = calculateTotals(taxStatus, igvIncluded, igvRate, computedLines);
+        boolean hasFiscalGifts = docType != DocType.SIMPLE && computedLines.stream().anyMatch(l -> l.getLineKind() == LineKind.OBSEQUIO);
+        boolean hadFiscalGifts = docType != DocType.SIMPLE && previousItems.stream().anyMatch(l -> "OBSEQUIO".equals(l.getLineKind()));
+        if (hasFiscalGifts && current.getGiftContext() != null && request.getGiftContext() == null) {
+            throw new InvalidSaleV2Exception("Falta el tratamiento de los obsequios. Recarga la venta antes de editarla.");
+        }
+        String giftCode = hasFiscalGifts || request.getGiftContext() != null
+                ? fiscalGiftPolicy.validateContext(request.getGiftContext(), taxStatus, hasFiscalGifts) : null;
+        if (hasFiscalGifts) {
+            FiscalGiftPolicy.validateDocument(giftCode, paymentType, totals.total, computedLines.stream().anyMatch(l ->
+                    l.getLineKind() == LineKind.VENDIDO && Boolean.TRUE.equals(l.getProduct().getAffectsStock()) && l.getRevenueTotal().signum() > 0));
+            if ("21".equals(giftCode) && (SaleV2TaxSupport.resolveSunatTaxCategory(taxStatus, taxReason) != SunatTaxCategory.EXONERADA
+                    || (totals.total.signum() == 0 && computedLines.stream().anyMatch(l -> l.getLineKind() != LineKind.OBSEQUIO)))) {
+                throw new InvalidSaleV2Exception("La entrega 21 requiere exoneración y, si no hay cobro, únicamente líneas de obsequio.");
+            }
+        }
+        boolean freeTransfer = "21".equals(giftCode) && totals.total.signum() == 0;
 
         CustomerDocument normalizedCustomer = normalizeCustomerForDocumentRules(
                 docType, customerDocType, customerDocNumber, customerName, totals
@@ -178,7 +197,7 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         } else {
             creditDays = null;
             dueDate = null;
-            if (request.getPayment() == null || request.getPayment().getMethod() == null) {
+            if (!freeTransfer && (request.getPayment() == null || request.getPayment().getMethod() == null)) {
                 throw new InvalidSaleV2Exception("payment.method es obligatorio para editar ventas CONTADO.");
             }
         }
@@ -232,6 +251,9 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
                     line.getRevenueTotal()
             );
 
+            if (hasFiscalGifts && line.getLineKind() == LineKind.OBSEQUIO) {
+                saleV2Repository.setFiscalGiftReference(saleItemId, line.getGiftReferenceUnitValue(), giftCode);
+            }
             if (Boolean.TRUE.equals(line.getAffectsStock())) {
                 StockMovementBalance balance = productStockRepository.decreaseOnHandOrFail(line.getProduct().getId(), line.getQuantity());
                 BigDecimal unitCost = nz(line.getUnitCostSnapshot());
@@ -285,7 +307,8 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
                 request.getEditReason().trim()
         );
 
-        String afterSnapshotJson = toJson(buildAfterSnapshot(
+        if (hasFiscalGifts || hadFiscalGifts || current.getGiftContext() != null) saleV2Repository.saveGiftContext(saleId, request.getGiftContext());
+        Map<String, Object> afterSnapshot = buildAfterSnapshot(
                 current,
                 issueDate,
                 priceList,
@@ -308,7 +331,10 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
                 notes,
                 totals,
                 computedLines
-        ));
+        );
+        afterSnapshot.put("giftContext", request.getGiftContext());
+        afterSnapshot.put("giftAffectationCode", giftCode);
+        String afterSnapshotJson = toJson(afterSnapshot);
 
         saleV2Repository.insertEditHistory(
                 saleId,
@@ -322,7 +348,17 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         Long arId = null;
         if (paymentType == PaymentType.CONTADO) {
             salePaymentRepository.deleteBySaleId(saleId);
-            salePaymentRepository.insert(saleId, request.getPayment().getMethod().name(), totals.total);
+            if (!freeTransfer) salePaymentRepository.insert(saleId, request.getPayment().getMethod().name(), totals.total);
+            if ((hasFiscalGifts || hadFiscalGifts) && current.getSaleSessionId() != null
+                    && (nz(current.getTotal()).compareTo(totals.total) != 0
+                        || nz(current.getDiscountTotal()).compareTo(totals.discountTotal) != 0)) {
+                try {
+                    saleSessionAccumulatorRepository.subtractSaleIncomeAndDiscount(current.getSaleSessionId(), nz(current.getTotal()), nz(current.getDiscountTotal()));
+                    if (!freeTransfer) saleSessionAccumulatorRepository.addSaleIncomeAndDiscount(current.getSaleSessionId(), totals.total, totals.discountTotal);
+                } catch (InvalidSaleV2Exception ex) {
+                    throw new InvalidSaleV2Exception("No se puede ajustar el cobro porque la caja original está cerrada o no disponible. No se guardaron los cambios. Revisa la caja con administración.");
+                }
+            }
         } else {
             String arStatus = (dueDate != null && dueDate.isBefore(LocalDate.now())) ? "VENCIDO" : "PENDIENTE";
             accountsReceivableRepository.updateBySaleId(
@@ -382,6 +418,13 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
             }
 
             LineKind kind = item.getLineKind() != null ? item.getLineKind() : LineKind.VENDIDO;
+            if (kind == LineKind.OBSEQUIO && docType != DocType.SIMPLE) {
+                fiscalGiftPolicy.validateLine(product.getGiftAllowed(), product.getFacturableSunat(), product.getAffectsStock(),
+                        product.getManageBySerial(), item.getGiftReason(), item.getGiftReferenceUnitValue());
+                FiscalGiftPolicy.requireValidQuantityAndBase(quantity, item.getGiftReferenceUnitValue());
+                if (Boolean.TRUE.equals(item.getStockAlreadyDiscounted())) throw new InvalidSaleV2Exception("Los obsequios fiscales deben registrar su propia salida de inventario.");
+                if (nz(item.getUnitPriceOverride()).signum() != 0) throw new InvalidSaleV2Exception("El obsequio debe tener cobro cero: " + product.getSku());
+            }
             if (kind == LineKind.OBSEQUIO) {
                 if (item.getGiftReason() == null || item.getGiftReason().trim().isEmpty()) {
                     throw new InvalidSaleV2Exception("giftReason es obligatorio para obsequios (productId=" + item.getProductId() + ")");
@@ -491,6 +534,7 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
                     .discountAmount(discountAmount.setScale(4, RoundingMode.HALF_UP))
                     .lineKind(kind)
                     .giftReason(item.getGiftReason())
+                    .giftReferenceUnitValue(item.getGiftReferenceUnitValue())
                     .visibleInDocument(visibleInDocument)
                     .affectsStock(affectsStock)
                     .unitCostSnapshot(unitCostSnapshot)
@@ -654,10 +698,10 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
                     });
 
             lines.stream()
-                    .filter(line -> line.getLineKind() != LineKind.VENDIDO)
+                    .filter(line -> line.getLineKind() != LineKind.VENDIDO && line.getLineKind() != LineKind.OBSEQUIO)
                     .findAny()
                     .ifPresent(line -> {
-                        throw new InvalidSaleV2Exception("BOLETA/FACTURA solo permiten lineKind=VENDIDO en el flujo de emisión SUNAT desacoplada actual. productId="
+                        throw new InvalidSaleV2Exception("La factura o boleta solo admite productos vendidos y obsequios fiscales validados. Producto: "
                                 + line.getProduct().getId());
                     });
         }
@@ -773,6 +817,7 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         private BigDecimal discountAmount;
         private LineKind lineKind;
         private String giftReason;
+        private BigDecimal giftReferenceUnitValue;
         private Boolean visibleInDocument;
         private Boolean affectsStock;
         private BigDecimal unitCostSnapshot;
@@ -813,6 +858,8 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
             itemMap.put("discountAmount", item.getDiscountAmount());
             itemMap.put("lineKind", item.getLineKind());
             itemMap.put("giftReason", item.getGiftReason());
+            itemMap.put("giftReferenceUnitValue", item.getGiftReferenceUnitValue());
+            itemMap.put("giftAffectationCode", item.getGiftAffectationCode());
             itemMap.put("facturableSunat", item.getFacturableSunat());
             itemMap.put("affectsStock", item.getAffectsStock());
             itemMap.put("visibleInDocument", item.getVisibleInDocument());
@@ -824,6 +871,7 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         }
 
         Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("giftContext", current.getGiftContext());
         snapshot.put("saleId", current.getId());
         snapshot.put("docType", current.getDocType());
         snapshot.put("series", current.getSeries());
@@ -899,6 +947,7 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
             itemMap.put("discountAmount", line.getDiscountAmount());
             itemMap.put("lineKind", line.getLineKind().name());
             itemMap.put("giftReason", line.getGiftReason());
+            itemMap.put("giftReferenceUnitValue", line.getGiftReferenceUnitValue());
             itemMap.put("facturableSunat", line.getProduct().getFacturableSunat());
             itemMap.put("affectsStock", line.getAffectsStock());
             itemMap.put("visibleInDocument", line.getVisibleInDocument());

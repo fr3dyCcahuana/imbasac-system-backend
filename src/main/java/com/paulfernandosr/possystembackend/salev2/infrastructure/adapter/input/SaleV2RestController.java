@@ -52,6 +52,13 @@ public class SaleV2RestController {
     private final GetSaleCreditNotesUseCase getSaleCreditNotesUseCase;
     private final SunatFilePublicUrlService sunatFilePublicUrlService;
 
+    private final com.paulfernandosr.possystembackend.salev2.application.FiscalGiftPolicy fiscalGiftPolicy;
+
+    @GetMapping("/gift-policy")
+    public java.util.Map<String, Boolean> giftPolicy() {
+        return java.util.Map.of("enabled", fiscalGiftPolicy.isEnabled(), "amazonEnabled", fiscalGiftPolicy.isAmazonEnabled());
+    }
+
     @PostMapping
     public ResponseEntity<SuccessResponse<SaleV2DocumentResponse>> create(@RequestBody SaleV2CreateRequest request,
                                                                           Principal principal) {

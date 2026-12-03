@@ -22,6 +22,7 @@ import com.paulfernandosr.possystembackend.salev2.domain.model.TaxStatus;
 import com.paulfernandosr.possystembackend.stockreservation.domain.port.output.ProductStockReservationRepository;
 import com.paulfernandosr.possystembackend.user.domain.User;
 import com.paulfernandosr.possystembackend.user.domain.port.output.UserRepository;
+import com.paulfernandosr.possystembackend.salev2.domain.model.LineKind;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,6 +45,7 @@ public class CreateProformaV2Service implements CreateProformaV2UseCase {
     private final ProductSnapshotRepository productSnapshotRepository;
     private final UserRepository userRepository;
     private final ProductStockReservationRepository productStockReservationRepository;
+    private final ProformaGiftValidation giftValidation;
     private final ProductBasicOfferPriceResolver productBasicOfferPriceResolver;
     private final CustomerAddressContactGuard customerAddressContactGuard;
 
@@ -116,7 +118,14 @@ public class CreateProformaV2Service implements CreateProformaV2UseCase {
                 }
             }
 
-            BigDecimal unitPrice = resolveUnitPrice(
+            boolean gift = reqItem.getLineKind() == LineKind.OBSEQUIO;
+            if (gift) {
+                giftValidation.validate(p, qty, reqItem.getGiftReason(), reqItem.getGiftReferenceUnitValue(),
+                        parseOrZero(reqItem.getDiscountPercent()));
+            } else if (reqItem.getGiftReferenceUnitValue() != null) {
+                throw new InvalidProformaV2Exception("El valor referencial solo corresponde a obsequios.");
+            }
+            BigDecimal unitPrice = gift ? BigDecimal.ZERO : resolveUnitPrice(
                     reqItem.getUnitPriceOverride(),
                     p,
                     request.getPriceList(),
@@ -185,6 +194,9 @@ public class CreateProformaV2Service implements CreateProformaV2UseCase {
                     + ", resolvedDescription=" + resolvedDescription);
 
             ProformaItem item = ProformaItem.builder()
+                    .lineKind(gift ? LineKind.OBSEQUIO : LineKind.VENDIDO)
+                    .giftReferenceUnitValue(gift ? reqItem.getGiftReferenceUnitValue() : null)
+                    .giftReason(gift ? reqItem.getGiftReason().trim() : null)
                     .proformaId(null) // se setea luego
                     .lineNumber(line)
                     .productId(p.getId())
@@ -224,10 +236,16 @@ public class CreateProformaV2Service implements CreateProformaV2UseCase {
             total = subtotalBase.setScale(4, RoundingMode.HALF_UP);
         }
 
-        validatePriceCMinimumTotal(request.getPriceList(), total, isClientRole(actor));
+        if (!(request.getGiftContext() != null && "21".equals(request.getGiftContext().getAffectationCode())
+                && total.signum() == 0)) {
+            validatePriceCMinimumTotal(request.getPriceList(), total, isClientRole(actor));
+        }
         validateCustomerAddressContact(request);
 
         PaymentType paymentType = request.getPaymentType() != null ? request.getPaymentType() : PaymentType.CONTADO;
+        if (request.getGiftContext() != null || items.stream().anyMatch(i -> i.getLineKind() == LineKind.OBSEQUIO)) {
+            giftValidation.validateDocument(items, paymentType, request.getGiftContext(), taxStatus);
+        }
         Integer creditDays = paymentType == PaymentType.CREDITO ? request.getCreditDays() : null;
         LocalDate dueDate = (paymentType == PaymentType.CREDITO && request.getDueDate() != null && !request.getDueDate().isBlank())
                 ? LocalDate.parse(request.getDueDate())
@@ -260,6 +278,7 @@ public class CreateProformaV2Service implements CreateProformaV2UseCase {
                 .paymentType(paymentType)
                 .creditDays(creditDays)
                 .dueDate(dueDate)
+                .giftContext(request.getGiftContext())
                 .notes(request.getNotes())
 
                 .subtotal(money2(subtotalBase))

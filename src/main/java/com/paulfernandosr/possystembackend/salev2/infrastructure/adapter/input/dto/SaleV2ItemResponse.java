@@ -27,6 +27,8 @@ public class SaleV2ItemResponse {
 
     private String lineKind;
     private String giftReason;
+    private BigDecimal giftReferenceUnitValue;
+    private String giftAffectationCode;
 
     private Boolean facturableSunat;
     private Boolean affectsStock;

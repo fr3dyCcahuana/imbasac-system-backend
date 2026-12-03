@@ -11,6 +11,7 @@ import com.paulfernandosr.possystembackend.sale.infrastructure.adapter.output.su
 import com.paulfernandosr.possystembackend.salev2.domain.exception.InvalidSaleV2Exception;
 import com.paulfernandosr.possystembackend.salev2.domain.port.output.SaleV2SunatRepository;
 
+import com.paulfernandosr.possystembackend.salev2.application.FiscalGiftPolicy;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
@@ -38,6 +39,19 @@ public final class SaleV2SunatMapper {
                 : baseDateTime;
 
         validateMotorcycleItems(items);
+        var gifts = items.stream().filter(i -> "OBSEQUIO".equals(i.getLineKind())).toList();
+        if (!gifts.isEmpty()) {
+            String code = gifts.getFirst().getGiftAffectationCode();
+            if (gifts.stream().anyMatch(i -> !java.util.Objects.equals(code, i.getGiftAffectationCode()))) {
+                throw new InvalidSaleV2Exception("El comprobante contiene tratamientos de obsequio diferentes. Revisa sus datos antes de emitir.");
+            }
+            FiscalGiftPolicy.validateDocument(code,
+                    com.paulfernandosr.possystembackend.salev2.domain.model.PaymentType.valueOf(sale.getPaymentType()),
+                    nz(sale.getTotal()), items.stream().anyMatch(i -> "VENDIDO".equals(i.getLineKind()) && nz(i.getRevenueTotal()).signum() > 0));
+            if (FiscalGiftPolicy.AMAZON_EXEMPT_CODE.equals(code) && !isNoGravada(sale)) {
+                throw new InvalidSaleV2Exception("La transferencia gratuita 21 necesita una operación exonerada.");
+            }
+        }
 
         return DocumentRequest.builder()
                 .business(DocumentRequest.Business.builder()
@@ -70,7 +84,8 @@ public final class SaleV2SunatMapper {
                         .paymentMethodId(PaymentMethod.CASH.getCode())
                         .totalTaxed(totalTaxed(sale).toPlainString())
                         .totalIgv(totalIgv(sale).toPlainString())
-                        .totalExempted(totalExempted(sale).toPlainString())
+                        .amazonExemption(gifts.stream().anyMatch(i -> "21".equals(i.getGiftAffectationCode())) ? Boolean.TRUE : null)
+                .totalExempted(totalExempted(sale).toPlainString())
                         .totalUnaffected(totalUnaffected(sale).toPlainString())
                         .globalDiscount(nz(sale.getDiscountTotal()).setScale(2, RoundingMode.HALF_UP).toPlainString())
                         .documentTypeCode(mapDocumentCode(sale.getDocType()))
@@ -101,6 +116,14 @@ public final class SaleV2SunatMapper {
 
         String sunatCode = resolveSunatProductCode(item, productDescription, productCategory, motorcycle);
 
+        boolean gift = "OBSEQUIO".equals(item.getLineKind());
+        if (gift) {
+            if (!java.util.Set.of("21", "31").contains(blankIfNull(item.getGiftAffectationCode())) || basePrice.signum() != 0) {
+                throw new InvalidSaleV2Exception("Revisa la afectación y el cobro de la bonificación en la línea " + item.getLineNumber());
+            }
+            FiscalGiftPolicy.requireValidReferenceValue(item.getGiftReferenceUnitValue());
+            FiscalGiftPolicy.requireValidQuantityAndBase(qty, item.getGiftReferenceUnitValue());
+        }
         return DocumentRequest.Item.builder()
                 .product(productDescription)
                 .quantity(qty.stripTrailingZeros().toPlainString())
@@ -108,7 +131,8 @@ public final class SaleV2SunatMapper {
                 .sunatCode(sunatCode)
                 .productCode(blankIfNull(item.getSku()))
                 .unitCode(UnitOfMeasureType.PRODUCT_UNIT.getCode())
-                .igvTypeCode(resolveIgvTypeCode(sale))
+                .igvTypeCode(gift ? item.getGiftAffectationCode() : resolveIgvTypeCode(sale))
+                .giftReferenceUnitValue(gift ? item.getGiftReferenceUnitValue().toPlainString() : null)
                 .build();
     }
 

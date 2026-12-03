@@ -112,6 +112,8 @@ public class PostgresSaleV2SunatRepository implements SaleV2SunatRepository {
                 si.quantity,
                 si.revenue_total,
                 si.line_kind,
+                si.gift_reference_unit_value,
+                si.gift_affectation_code,
                 si.visible_in_document,
 
                 psu.id AS serial_unit_id,
@@ -171,6 +173,8 @@ public class PostgresSaleV2SunatRepository implements SaleV2SunatRepository {
                         .quantity(rs.getBigDecimal("quantity"))
                         .revenueTotal(rs.getBigDecimal("revenue_total"))
                         .lineKind(rs.getString("line_kind"))
+                        .giftReferenceUnitValue(rs.getBigDecimal("gift_reference_unit_value"))
+                        .giftAffectationCode(rs.getString("gift_affectation_code"))
                         .visibleInDocument(rs.getBoolean("visible_in_document"))
                         .serialUnitId(rs.getObject("serial_unit_id") != null ? rs.getLong("serial_unit_id") : null)
                         .vin(rs.getString("vin"))

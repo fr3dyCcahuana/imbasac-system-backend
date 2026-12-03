@@ -79,6 +79,8 @@ public interface SaleV2SunatRepository {
         private BigDecimal quantity;
         private BigDecimal revenueTotal;
         private String lineKind;
+        private BigDecimal giftReferenceUnitValue;
+        private String giftAffectationCode;
         private Boolean visibleInDocument;
 
         // Unidad física vendida/reservada. En tu BD estos datos viven en product_serial_unit.

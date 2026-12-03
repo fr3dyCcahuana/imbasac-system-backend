@@ -52,6 +52,8 @@ public class SecurityConfig {
                         .requestMatchers("/security/device-certificates/event-location/**").hasAuthority("VIEW_SECURITY_AUDIT")
                         .requestMatchers("/security/device-certificates/**").hasAuthority("VIEW_SECURITY_CONTROL")
                         .requestMatchers("/security/sunat-files/**").hasAuthority("VIEW_SUNAT_DOCUMENTS")
+                        .requestMatchers("/driver-licenses/mtc/assisted/**")
+                        .hasAnyAuthority("MANAGE_GUIDE_REMISSIONS", "MANAGE_GUIDE_REMISSIONS_LIST")
                         .requestMatchers("/reports/products/slow-moving", "/reports/products/slow-moving/**")
                         .hasAuthority("MANAGE_DASHBOARD")
                         .requestMatchers("/auth/**").permitAll()

@@ -39,6 +39,8 @@ public class ProformaRowMapper implements RowMapper<Proforma> {
 
         // ✅ columnas opcionales (cuando viene con JOIN users)
         Set<String> cols = columns(rs);
+        if (cols.contains("gift_context")) builder.giftContext(
+                com.paulfernandosr.possystembackend.salev2.domain.model.FiscalGiftContext.fromJson(rs.getString("gift_context")));
         if (cols.contains("cashier_username")) {
             builder.cashierUsername(rs.getString("cashier_username"));
         }

@@ -3,6 +3,7 @@ package com.paulfernandosr.possystembackend.proformav2.infrastructure.adapter.ou
 import com.paulfernandosr.possystembackend.proformav2.domain.ProformaItem;
 import com.paulfernandosr.possystembackend.proformav2.domain.port.output.ProformaItemRepository;
 import com.paulfernandosr.possystembackend.proformav2.infrastructure.adapter.output.mapper.ProformaItemRowMapper;
+import com.paulfernandosr.possystembackend.salev2.domain.model.LineKind;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -26,8 +27,8 @@ public class PostgresProformaItemRepository implements ProformaItemRepository {
               quantity, unit_price,
               discount_percent, discount_amount, line_subtotal,
               facturable_sunat, affects_stock,
-              created_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, NOW())
+              line_kind, gift_reason, gift_reference_unit_value, created_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, NOW())
             """;
 
         for (ProformaItem it : items) {
@@ -56,7 +57,10 @@ public class PostgresProformaItemRepository implements ProformaItemRepository {
                             it.getDiscountAmount(),
                             it.getLineSubtotal(),
                             it.getFacturableSunat(),
-                            it.getAffectsStock()
+                            it.getAffectsStock(),
+                            it.getLineKind() == null ? LineKind.VENDIDO.name() : it.getLineKind().name(),
+                            it.getGiftReason(),
+                            it.getGiftReferenceUnitValue()
                     )
                     .update();
         }

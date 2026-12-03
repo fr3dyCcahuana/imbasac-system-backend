@@ -1,5 +1,6 @@
 package com.paulfernandosr.possystembackend.proformav2.domain;
 
+import com.paulfernandosr.possystembackend.salev2.domain.model.LineKind;
 import lombok.*;
 
 import java.math.BigDecimal;
@@ -27,6 +28,9 @@ public class ProformaItem {
     private BigDecimal discountPercent;
     private BigDecimal discountAmount;
     private BigDecimal lineSubtotal;
+    private LineKind lineKind;
+    private String giftReason;
+    private BigDecimal giftReferenceUnitValue;
 
     private Boolean facturableSunat;
     private Boolean affectsStock;

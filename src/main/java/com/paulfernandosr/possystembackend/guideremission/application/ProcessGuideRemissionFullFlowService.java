@@ -27,6 +27,9 @@ public class ProcessGuideRemissionFullFlowService implements ProcessGuideRemissi
     @Override
     @Transactional
     public GuideRemissionFullFlowResponse process(GuideRemissionFullFlowRequest request) {
+        if (request.getGuia() != null && request.getGuia().getDriverLicenseManualReview() != null) {
+            throw new com.paulfernandosr.possystembackend.guideremission.domain.exception.InvalidGuideRemissionException("Para conservar la revisión manual, guarda primero la guía y luego emítela desde el ERP.");
+        }
         normalizer.normalize(request);
         seriesGeneratorService.assignNextSeriesAndNumber(request.getGuia());
         timestampAdjuster.applySafeEmissionTimestamp(request.getGuia());

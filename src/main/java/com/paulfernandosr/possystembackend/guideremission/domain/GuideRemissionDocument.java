@@ -36,6 +36,7 @@ public class GuideRemissionDocument {
     private String transporterName;
     private String legacyTransportEntityId;
     private String legacyTransportMtcNumber;
+    private ManualDriverLicenseReview driverLicenseManualReview;
     private String driverDni;
     private String driverFullName;
     private String driverLicense;

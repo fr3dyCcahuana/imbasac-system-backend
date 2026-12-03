@@ -19,6 +19,7 @@ public class ProductSnapshot {
 
     private Boolean manageBySerial;
     private Boolean facturableSunat;
+    private Boolean giftAllowed;
     private Boolean affectsStock;
 
     private BigDecimal priceA;

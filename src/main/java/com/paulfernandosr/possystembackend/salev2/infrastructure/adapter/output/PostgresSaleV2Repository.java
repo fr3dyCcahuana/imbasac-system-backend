@@ -16,6 +16,12 @@ public class PostgresSaleV2Repository implements SaleV2Repository {
     private final JdbcClient jdbcClient;
 
     @Override
+    public void saveGiftContext(Long saleId, com.paulfernandosr.possystembackend.salev2.domain.model.FiscalGiftContext context) {
+        jdbcClient.sql("UPDATE sale SET gift_context = ?::jsonb WHERE id = ?")
+                .params(context == null ? null : context.toJson(), saleId).update();
+    }
+
+    @Override
     public int updateSourceProformaId(Long saleId, Long proformaId) {
         String sql = """
         UPDATE sale
@@ -126,6 +132,12 @@ public class PostgresSaleV2Repository implements SaleV2Repository {
     }
 
     @Override
+    public void setFiscalGiftReference(Long saleItemId, BigDecimal value, String affectationCode) {
+        jdbcClient.sql("UPDATE sale_item SET gift_reference_unit_value=?, gift_affectation_code=? WHERE id=?")
+                .params(value, affectationCode, saleItemId).update();
+    }
+
+    @Override
     public void updateTotals(Long saleId, BigDecimal subtotal, BigDecimal discountTotal, BigDecimal igvAmount,
                              BigDecimal total, BigDecimal giftCostTotal) {
 
@@ -184,7 +196,7 @@ public class PostgresSaleV2Repository implements SaleV2Repository {
     public LockedEditableSale lockEditableById(Long saleId) {
         String sql = """
                     SELECT
-                      id,
+                      id, sale_session_id, gift_context,
                       customer_id,
                       doc_type,
                       series,
@@ -227,6 +239,8 @@ public class PostgresSaleV2Repository implements SaleV2Repository {
                 .param(saleId)
                 .query((rs, rowNum) -> LockedEditableSale.builder()
                         .id(rs.getLong("id"))
+                        .saleSessionId((Long) rs.getObject("sale_session_id"))
+                        .giftContext(com.paulfernandosr.possystembackend.salev2.domain.model.FiscalGiftContext.fromJson(rs.getString("gift_context")))
                         .customerId((Long) rs.getObject("customer_id"))
                         .docType(rs.getString("doc_type"))
                         .series(rs.getString("series"))
@@ -283,7 +297,7 @@ public class PostgresSaleV2Repository implements SaleV2Repository {
                       discount_percent,
                       discount_amount,
                       line_kind,
-                      gift_reason,
+                      gift_reason, gift_reference_unit_value, gift_affectation_code,
                       facturable_sunat,
                       affects_stock,
                       visible_in_document,
@@ -311,6 +325,8 @@ public class PostgresSaleV2Repository implements SaleV2Repository {
                         .discountAmount(rs.getBigDecimal("discount_amount"))
                         .lineKind(rs.getString("line_kind"))
                         .giftReason(rs.getString("gift_reason"))
+                        .giftReferenceUnitValue(rs.getBigDecimal("gift_reference_unit_value"))
+                        .giftAffectationCode(rs.getString("gift_affectation_code"))
                         .facturableSunat(rs.getObject("facturable_sunat", Boolean.class))
                         .affectsStock(rs.getObject("affects_stock", Boolean.class))
                         .visibleInDocument(rs.getObject("visible_in_document", Boolean.class))

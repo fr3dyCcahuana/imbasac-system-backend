@@ -88,6 +88,90 @@ class MtcAssistedServiceTest {
         assertNull(result.accumulatedPoints()); assertFalse(result.complete()); assertFalse(result.warnings().isEmpty());
     }
 
+    @Test void preservesTheBrowserAndExpiryAcrossHumanVerificationThenUsesTheExistingImageFlow() {
+        when(browser.open("DNI", "00000000")).thenReturn(verification());
+        when(browser.clickVerification(25, 30)).thenReturn(verification());
+        when(browser.refresh()).thenReturn(new MtcAssistedBrowser.ChallengeView("Consigna", List.of(new Option(0, "image"))));
+        var first = service.start("operator", new StartRequest("DNI", "00000000"));
+        assertEquals("PORTAL_VERIFICATION", first.phase());
+        assertTrue(first.options().isEmpty());
+        assertCode("MTC_PORTAL_VERIFICATION_REQUIRED", () -> service.answer("operator", first.sessionId(), new AnswerRequest(first.challengeId(), 0, true)));
+        var afterClick = service.interact("operator", first.sessionId(), new PointerRequest(first.verification().frameId(), 25, 30));
+        assertEquals(first.sessionId(), afterClick.sessionId());
+        assertEquals(first.expiresAt(), afterClick.expiresAt());
+        assertCode("MTC_VERIFICATION_CHANGED", () -> service.interact("operator", first.sessionId(), new PointerRequest(first.verification().frameId(), 25, 30)));
+        var ready = service.progress("operator", first.sessionId());
+        assertEquals("IMAGE_SELECTION", ready.phase()); assertNull(ready.verification());
+        assertEquals(first.expiresAt(), ready.expiresAt());
+        assertTrue(service.answer("operator", ready.sessionId(), new AnswerRequest(ready.challengeId(), 0, true)).complete());
+        verify(factory, times(1)).create();
+        verify(browser, times(1)).clickVerification(25, 30);
+        verify(browser).submit(0, true);
+    }
+
+    @Test void rejectsAnotherOwnerCoordinatesAndStaleViewsWithoutForwardingAnyPointer() {
+        when(browser.open("DNI", "00000000")).thenReturn(verification());
+        var first = service.start("operator", new StartRequest("DNI", "00000000"));
+        var pointer = new PointerRequest(first.verification().frameId(), 25, 30);
+        assertCode("MTC_SESSION_NOT_FOUND", () -> service.progress("other", first.sessionId()));
+        assertCode("MTC_SESSION_NOT_FOUND", () -> service.interact("other", first.sessionId(), pointer));
+        assertCode("MTC_VERIFICATION_CLICK_OUTSIDE", () -> service.interact("operator", first.sessionId(), new PointerRequest(first.verification().frameId(), 600, 30)));
+        assertCode("MTC_VERIFICATION_CHANGED", () -> service.interact("operator", first.sessionId(), new PointerRequest("old-view", 25, 30)));
+        verify(browser, never()).clickVerification(anyInt(), anyInt());
+        verify(browser, never()).refresh();
+    }
+
+    @Test void aLostPointerResponseCannotBeReplayedAndReadingRecoversTheLiveSession() {
+        when(browser.open("DNI", "00000000")).thenReturn(verification());
+        when(browser.refresh()).thenReturn(verification());
+        when(browser.clickVerification(25, 30)).thenThrow(new MtcAssistedException(409, "MTC_VERIFICATION_CHANGED", "Refresh"));
+        var first = service.start("operator", new StartRequest("DNI", "00000000"));
+        var pointer = new PointerRequest(first.verification().frameId(), 25, 30);
+        assertCode("MTC_VERIFICATION_CHANGED", () -> service.interact("operator", first.sessionId(), pointer));
+        assertCode("MTC_VERIFICATION_CHANGED", () -> service.interact("operator", first.sessionId(), pointer));
+        var current = service.progress("operator", first.sessionId());
+        assertNotEquals(first.verification().frameId(), current.verification().frameId());
+        assertCode("MTC_REFRESH_TOO_FAST", () -> service.progress("operator", first.sessionId()));
+        verify(browser, times(1)).clickVerification(anyInt(), anyInt());
+    }
+
+    private MtcAssistedBrowser.ChallengeView verification() {
+        return new MtcAssistedBrowser.ChallengeView("Verificación previa", List.of(), new MtcAssistedBrowser.VerificationView("data:image/png;base64,test", 600, 256, true));
+    }
+
+    @Test void expiresThePreliminaryStageWithoutClickingOrSearching() {
+        var now = new java.util.concurrent.atomic.AtomicReference<>(java.time.Instant.now());
+        var clock = new java.time.Clock() {
+            @Override public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            @Override public java.time.Clock withZone(java.time.ZoneId zone) { return this; }
+            @Override public java.time.Instant instant() { return now.get(); }
+        };
+        service = new MtcAssistedService(properties, factory, new MtcAssistedParser(), clock);
+        when(browser.open("DNI", "00000000")).thenReturn(verification());
+        var first = service.start("operator", new StartRequest("DNI", "00000000"));
+        now.set(first.expiresAt());
+        assertCode("MTC_SESSION_EXPIRED", () -> service.progress("operator", first.sessionId()));
+        assertCode("MTC_SESSION_NOT_FOUND", () -> service.interact("operator", first.sessionId(), new PointerRequest(first.verification().frameId(), 25, 30)));
+        verify(browser, never()).clickVerification(anyInt(), anyInt());
+        verify(browser, never()).submit(anyInt(), anyBoolean());
+    }
+
+    @Test void refusesAPointerWhileTheSameBrowserIsUpdating() throws Exception {
+        when(browser.open("DNI", "00000000")).thenReturn(verification());
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        when(browser.refresh()).thenAnswer(i -> { entered.countDown(); release.await(5, java.util.concurrent.TimeUnit.SECONDS); return verification(); });
+        var first = service.start("operator", new StartRequest("DNI", "00000000"));
+        var caller = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var updating = caller.submit(() -> service.progress("operator", first.sessionId()));
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            assertCode("MTC_SESSION_BUSY", () -> service.interact("operator", first.sessionId(), new PointerRequest(first.verification().frameId(), 25, 30)));
+            verify(browser, never()).clickVerification(anyInt(), anyInt());
+            release.countDown(); updating.get(2, java.util.concurrent.TimeUnit.SECONDS);
+        } finally { release.countDown(); caller.shutdownNow(); }
+    }
+
     @Test void mismatchedDocumentIsRejectedAndClosesTheSession() {
         when(browser.submit(1, true)).thenReturn(observation("99999999", "Puntos acumulados\n0 puntos"));
         var c = service.start("operator", new StartRequest("DNI", "00000000"));

@@ -37,6 +37,7 @@ public class Proforma {
     private String customerProvince;
     private String customerDistrict;
 
+    private com.paulfernandosr.possystembackend.salev2.domain.model.FiscalGiftContext giftContext;
     private String notes;
 
     private PaymentType paymentType;

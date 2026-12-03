@@ -111,6 +111,7 @@ public class ConvertProformaToSaleV2Service implements ConvertProformaToSaleV2Us
                 .customerDocNumber(p.getCustomerDocNumber())
                 .customerName(p.getCustomerName())
                 .customerAddress(p.getCustomerAddress())
+                .giftContext(p.getGiftContext())
                 .taxStatus(taxStatus)
                 .taxReason(null)
                 .igvRate(igvRate)
@@ -128,7 +129,10 @@ public class ConvertProformaToSaleV2Service implements ConvertProformaToSaleV2Us
                 .build();
 
         // Pago CONTADO: se requiere method
-        if (paymentType == PaymentType.CONTADO) {
+        boolean freeTransfer = p.getGiftContext() != null && "21".equals(p.getGiftContext().getAffectationCode())
+                && p.getTotal() != null && p.getTotal().signum() == 0
+                && items.stream().allMatch(i -> i.getLineKind() == com.paulfernandosr.possystembackend.salev2.domain.model.LineKind.OBSEQUIO);
+        if (paymentType == PaymentType.CONTADO && !freeTransfer) {
             PaymentMethod method = request.getMethod() != null ? request.getMethod() : PaymentMethod.EFECTIVO;
             saleReq.setPayment(SaleV2CreateRequest.Payment.builder().method(method).build());
         }
@@ -187,8 +191,9 @@ public class ConvertProformaToSaleV2Service implements ConvertProformaToSaleV2Us
                     .quantity(it.getQuantity())
                     .discountPercent(discountPercent)
                     .unitPriceOverride(unitPriceOverride)
-                    .lineKind(LineKind.VENDIDO)
-                    .giftReason(null)
+                    .lineKind(it.getLineKind() == null ? LineKind.VENDIDO : it.getLineKind())
+                    .giftReason(it.getGiftReason())
+                    .giftReferenceUnitValue(it.getGiftReferenceUnitValue())
                     .serialUnitIds(serialsByLine.getOrDefault(it.getLineNumber(), null))
                     .build());
         }

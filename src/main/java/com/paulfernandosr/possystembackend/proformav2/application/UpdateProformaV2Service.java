@@ -19,6 +19,7 @@ import com.paulfernandosr.possystembackend.salev2.domain.model.TaxStatus;
 import com.paulfernandosr.possystembackend.stockreservation.domain.port.output.ProductStockReservationRepository;
 import com.paulfernandosr.possystembackend.user.domain.User;
 import com.paulfernandosr.possystembackend.user.domain.port.output.UserRepository;
+import com.paulfernandosr.possystembackend.salev2.domain.model.LineKind;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,6 +42,7 @@ public class UpdateProformaV2Service implements UpdateProformaV2UseCase {
     private final ProductSnapshotRepository productSnapshotRepository;
     private final UserRepository userRepository;
     private final ProductStockReservationRepository productStockReservationRepository;
+    private final ProformaGiftValidation giftValidation;
     private final ProductBasicOfferPriceResolver productBasicOfferPriceResolver;
 
     @Override
@@ -78,7 +80,21 @@ public class UpdateProformaV2Service implements UpdateProformaV2UseCase {
 
         CalculatedItems calculated = buildItems(request.getItems(), priceList, taxStatus, igvRate, igvIncluded);
         User actor = resolveActor(actorUsername, locked.getCreatedBy());
-        validatePriceCMinimumTotal(priceList, calculated.total(), isClientRole(actor));
+        if (locked.getGiftContext() != null && request.getGiftContext() == null
+                && calculated.items().stream().anyMatch(i -> i.getLineKind() == LineKind.OBSEQUIO)) {
+            throw new InvalidProformaV2Exception("Recarga la proforma para conservar el destino y tratamiento de sus obsequios.");
+        }
+        if (request.getGiftContext() != null || calculated.items().stream().anyMatch(i -> i.getLineKind() == LineKind.OBSEQUIO)) {
+            giftValidation.validateDocument(calculated.items(), paymentType, request.getGiftContext(), taxStatus);
+        }
+        if (request.getItems().stream().allMatch(i -> i.getLineKind() == null)
+                && proformaItemRepository.findByProformaId(proformaId).stream().anyMatch(i -> i.getLineKind() == LineKind.OBSEQUIO)) {
+            throw new InvalidProformaV2Exception("Actualiza la página y vuelve a cargar la proforma para conservar sus bonificaciones.");
+        }
+        if (!(request.getGiftContext() != null && "21".equals(request.getGiftContext().getAffectationCode())
+                && calculated.total().signum() == 0)) {
+            validatePriceCMinimumTotal(priceList, calculated.total(), isClientRole(actor));
+        }
 
         Long customerId = request.getCustomerId() != null ? request.getCustomerId() : locked.getCustomerId();
         String customerDocType = request.getCustomerDocType() != null ? request.getCustomerDocType() : locked.getCustomerDocType();
@@ -123,6 +139,7 @@ public class UpdateProformaV2Service implements UpdateProformaV2UseCase {
                 .paymentType(paymentType)
                 .creditDays(creditDays)
                 .dueDate(dueDate)
+                .giftContext(request.getGiftContext())
                 .notes(request.getNotes() != null ? request.getNotes() : locked.getNotes())
 
                 .subtotal(money2(calculated.subtotalBase()))
@@ -357,7 +374,14 @@ public class UpdateProformaV2Service implements UpdateProformaV2UseCase {
             BigDecimal quantity = parsePositive(reqItem.getQuantity(), "Cantidad inválida en línea " + line);
             validateQuantityForSerializableProduct(product, quantity);
 
-            BigDecimal unitPrice = resolveUnitPrice(
+            boolean gift = reqItem.getLineKind() == LineKind.OBSEQUIO;
+            if (gift) {
+                giftValidation.validate(product, quantity, reqItem.getGiftReason(), reqItem.getGiftReferenceUnitValue(),
+                        parseOrZero(reqItem.getDiscountPercent()));
+            } else if (reqItem.getGiftReferenceUnitValue() != null) {
+                throw new InvalidProformaV2Exception("El valor referencial solo corresponde a obsequios.");
+            }
+            BigDecimal unitPrice = gift ? BigDecimal.ZERO : resolveUnitPrice(
                     reqItem.getUnitPriceOverride(),
                     product,
                     priceList,
@@ -392,6 +416,9 @@ public class UpdateProformaV2Service implements UpdateProformaV2UseCase {
             discountTotal = discountTotal.add(discountAmount);
 
             ProformaItem item = ProformaItem.builder()
+                    .lineKind(gift ? LineKind.OBSEQUIO : LineKind.VENDIDO)
+                    .giftReferenceUnitValue(gift ? reqItem.getGiftReferenceUnitValue() : null)
+                    .giftReason(gift ? reqItem.getGiftReason().trim() : null)
                     .proformaId(null)
                     .lineNumber(line)
                     .productId(product.getId())

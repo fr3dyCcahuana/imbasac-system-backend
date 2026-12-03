@@ -168,3 +168,12 @@ app:
     community-public-path: /files/community
     company-community-dir: ./storage/company-community
     company-community-public-path: /files/company-community
+
+imbasac:
+  sales:
+    fiscal-gifts:
+      # Aplicar 20261126_fiscal_gift.sql en la base local antes de probar.
+      enabled: true
+      # Exoneración confirmada por contabilidad; aplicar también 20261128_amazon_fiscal_gifts.sql.
+      amazon-exemption-enabled: true
+      # El operador confirma la procedencia del beneficio; el distrito debe existir en el catálogo.

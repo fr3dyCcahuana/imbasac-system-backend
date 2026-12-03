@@ -47,6 +47,36 @@ class SaleV2SunatMapperTest {
         assertThat(SunatProductCodeValidator.isValid("01010101")).isFalse();
     }
 
+    @Test
+    void mapsGiftWithReferenceAndZeroChargeWithoutIncreasingPayable() {
+        var sale = sale();
+        sale.setPaymentType("CONTADO");
+        var gift = item("25101801");
+        gift.setLineKind("OBSEQUIO");
+        gift.setRevenueTotal(BigDecimal.ZERO);
+        gift.setGiftReferenceUnitValue(new BigDecimal("3.333333"));
+        gift.setGiftAffectationCode("31");
+        var request = SaleV2SunatMapper.map(props(), sale, List.of(item("25101801"), gift));
+        var mapped = request.getItems().stream().skip(1).findFirst().orElseThrow();
+        assertThat(mapped.getBasePrice()).isEqualTo("0.000000");
+        assertThat(mapped.getGiftReferenceUnitValue()).isEqualTo("3.333333");
+        assertThat(mapped.getIgvTypeCode()).isEqualTo("31");
+        assertThat(request.getSale().getTotalTaxed()).isEqualTo("100.00");
+        assertThat(request.getSale().getTotalIgv()).isEqualTo("18.00");
+    }
+
+    @Test
+    void rejectsGiftWithoutReferenceBeforeCallingPhp() {
+        var sale = sale();
+        sale.setPaymentType("CONTADO");
+        var gift = item("25101801");
+        gift.setLineKind("OBSEQUIO");
+        gift.setGiftAffectationCode("31");
+        gift.setRevenueTotal(BigDecimal.ZERO);
+        assertThatThrownBy(() -> SaleV2SunatMapper.map(props(), sale, List.of(item("25101801"), gift)))
+                .isInstanceOf(InvalidSaleV2Exception.class).hasMessageContaining("referencial");
+    }
+
     private static SunatProps props() {
         SunatProps props = new SunatProps();
         props.setMode("0");
@@ -99,5 +129,26 @@ class SaleV2SunatMapperTest {
                 .lineKind("VENDIDO")
                 .visibleInDocument(true)
                 .build();
+    }
+
+    @Test void mapsFreeAndMixedExemptedGiftsForFacturaAndBoleta() {
+        for (String type : List.of("FACTURA","BOLETA")) {
+            for (boolean mixed : List.of(false,true)) {
+                var sale = sale(); sale.setDocType(type); sale.setPaymentType("CONTADO");
+                sale.setTaxStatus("NO_GRAVADA"); sale.setIgvAmount(BigDecimal.ZERO);
+                sale.setSubtotal(mixed ? new BigDecimal("100") : BigDecimal.ZERO);
+                sale.setTotal(mixed ? new BigDecimal("100") : BigDecimal.ZERO);
+                var gift = item("25101801"); gift.setLineKind("OBSEQUIO"); gift.setRevenueTotal(BigDecimal.ZERO);
+                gift.setGiftReferenceUnitValue(new BigDecimal("3.333333")); gift.setGiftAffectationCode("21");
+                var request = SaleV2SunatMapper.map(props(),sale,mixed ? List.of(item("25101801"),gift) : List.of(gift));
+                var mapped = request.getItems().stream().filter(i -> i.getIgvTypeCode().equals("21")).findFirst().orElseThrow();
+                assertThat(mapped.getBasePrice()).isEqualTo("0.000000");
+                assertThat(mapped.getGiftReferenceUnitValue()).isEqualTo("3.333333");
+                assertThat(request.getSale().getAmazonExemption()).isTrue();
+                assertThat(request.getSale().getTotalTaxed()).isEqualTo("0.00");
+                assertThat(request.getSale().getTotalIgv()).isEqualTo("0.00");
+                assertThat(request.getSale().getTotalExempted()).isEqualTo(mixed ? "100.00" : "0.00");
+            }
+        }
     }
 }

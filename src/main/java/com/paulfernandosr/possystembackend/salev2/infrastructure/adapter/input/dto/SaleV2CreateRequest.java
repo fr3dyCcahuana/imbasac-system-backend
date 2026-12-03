@@ -1,5 +1,6 @@
 package com.paulfernandosr.possystembackend.salev2.infrastructure.adapter.input.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.paulfernandosr.possystembackend.salev2.domain.model.*;
 import com.paulfernandosr.possystembackend.stockreservation.domain.model.StockReservationReassignment;
 import lombok.*;
@@ -62,6 +63,9 @@ public class SaleV2CreateRequest {
     private Integer creditDays;
     private LocalDate dueDate;
 
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private com.paulfernandosr.possystembackend.salev2.domain.model.FiscalGiftContext giftContext;
+
     private String notes;
 
     /**
@@ -104,6 +108,9 @@ public class SaleV2CreateRequest {
 
         private LineKind lineKind;        // VENDIDO/OBSEQUIO
         private String giftReason;
+
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private BigDecimal giftReferenceUnitValue;
 
         /**
          * NUEVO:

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClientResponseException;
 
 import java.time.LocalDateTime;
 import java.util.regex.Matcher;
@@ -41,6 +42,12 @@ public class SunatEmissionResultParser {
             String pdfPath = firstNonBlank(textValue(data, "ruta_pdf"), textValue(root, "ruta_pdf"));
             String hashCode = extractHashCode(data != null ? data.path("codigo_hash") : null);
 
+            if (isCatalogUnavailable(root)) {
+                return catalogConfigurationError(emittedAt);
+            }
+            if ("GIFT_VALIDATION_FAILED".equals(textValue(root, "code"))) {
+                return giftValidationError(providerError, emittedAt);
+            }
             if (providerError != null) {
                 String description = "Error de comunicación con SUNAT: " + providerError
                         + (detail != null ? " - " + detail : "");
@@ -100,7 +107,40 @@ public class SunatEmissionResultParser {
         }
     }
 
+    private SunatEmissionResult giftValidationError(String detail, LocalDateTime emittedAt) {
+        return SunatEmissionResult.builder().status("ERROR").code("GIFT")
+                .description("El comprobante no se envió a SUNAT. " + firstNonBlank(detail, "Revisa la bonificación con Administración."))
+                .emittedAt(emittedAt).retryable(false).build();
+    }
+
+    private boolean isCatalogUnavailable(JsonNode body) {
+        return "SUNAT_CATALOG_UNAVAILABLE".equals(textValue(body, "code"))
+                && body.path("sent_to_sunat").isBoolean()
+                && !body.path("sent_to_sunat").booleanValue();
+    }
+
+    private SunatEmissionResult catalogConfigurationError(LocalDateTime emittedAt) {
+        return SunatEmissionResult.builder().status("ERROR").code("CONFIG")
+                .description("El comprobante no se envió a SUNAT porque el servicio PHP no tiene disponible el catálogo de productos. "
+                        + "Solicita al administrador instalar o revisar el catálogo. Después vuelve a emitir esta misma venta, sin registrarla otra vez.")
+                .emittedAt(emittedAt).accepted(false).rejected(false).communicationError(false).retryable(true).build();
+    }
+
     public SunatEmissionResult fromException(Exception ex, LocalDateTime emittedAt) {
+        if (ex instanceof RestClientResponseException http
+                && (http.getStatusCode().value() == 422 || http.getStatusCode().value() == 500)) {
+            try {
+                JsonNode body = objectMapper.readTree(http.getResponseBodyAsByteArray());
+                if (http.getStatusCode().value() == 500 && isCatalogUnavailable(body)) {
+                    return catalogConfigurationError(emittedAt);
+                }
+                if (http.getStatusCode().value() == 422 && "GIFT_VALIDATION_FAILED".equals(textValue(body, "code"))) {
+                    return giftValidationError(textValue(body, "error"), emittedAt);
+                }
+            } catch (java.io.IOException ignored) {
+                // Handle an unrecognized response using the existing connection-error flow.
+            }
+        }
         return communication(
                 "Error de comunicación con SUNAT/PHP: " + safeMessage(ex),
                 null,

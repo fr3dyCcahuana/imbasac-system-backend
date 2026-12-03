@@ -15,12 +15,14 @@ import java.util.Set;
 public class GuideRemissionBusinessValidator {
     public void validate(GuideRemissionSubmission request) {
         validateGuideAndItems(request.getGuia(), request.getItems());
+        ManualDriverLicenseReviewValidator.validate(request.getGuia());
         validateRelatedDocuments(request.getRelatedDocuments(), request.getRelatedDocumentTypeCode(), request.getRelatedDocumentSerie(), request.getRelatedDocumentNumero(), request.getItems());
         require(request.getToken(), "La guía debe incluir token.");
     }
 
     public void validate(GuideRemissionFullFlowRequest request) {
         validateGuideAndItems(request.getGuia(), request.getItems());
+        ManualDriverLicenseReviewValidator.validate(request.getGuia());
         validateRelatedDocuments(request.getRelatedDocuments(), request.getRelatedDocumentTypeCode(), request.getRelatedDocumentSerie(), request.getRelatedDocumentNumero(), request.getItems());
     }
 

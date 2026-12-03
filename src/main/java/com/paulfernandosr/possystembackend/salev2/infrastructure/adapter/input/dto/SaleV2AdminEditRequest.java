@@ -34,6 +34,7 @@ public class SaleV2AdminEditRequest {
     private String customerProvince;
     private String customerDistrict;
 
+    private FiscalGiftContext giftContext;
     private TaxStatus taxStatus;
     private String taxReason;
     private BigDecimal igvRate;
@@ -59,6 +60,7 @@ public class SaleV2AdminEditRequest {
         private BigDecimal discountPercent;
         private LineKind lineKind;
         private String giftReason;
+        private BigDecimal giftReferenceUnitValue;
         private BigDecimal unitPriceOverride;
         private List<Long> serialUnitIds;
 

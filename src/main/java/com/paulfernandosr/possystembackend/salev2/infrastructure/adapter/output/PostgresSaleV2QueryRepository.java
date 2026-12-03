@@ -625,6 +625,7 @@ public class PostgresSaleV2QueryRepository implements SaleV2QueryRepository {
                 COALESCE(s.customer_department, c_id.department, c_doc.department) AS customer_department,
                 COALESCE(s.customer_province, c_id.province, c_doc.province) AS customer_province,
                 COALESCE(s.customer_district, c_id.district, c_doc.district) AS customer_district,
+                to_jsonb(s)->>'gift_context' AS gift_context,
                 s.tax_status      AS tax_status,
                 s.tax_reason      AS tax_reason,
                 s.igv_rate        AS igv_rate,
@@ -862,6 +863,7 @@ public class PostgresSaleV2QueryRepository implements SaleV2QueryRepository {
                     .customerDepartment(rs.getString("customer_department"))
                     .customerProvince(rs.getString("customer_province"))
                     .customerDistrict(rs.getString("customer_district"))
+                    .giftContext(com.paulfernandosr.possystembackend.salev2.domain.model.FiscalGiftContext.fromJson(rs.getString("gift_context")))
                     .taxStatus(rs.getString("tax_status"))
                     .taxReason(rs.getString("tax_reason"))
                     .igvRate(rs.getBigDecimal("igv_rate"))
@@ -915,6 +917,8 @@ public class PostgresSaleV2QueryRepository implements SaleV2QueryRepository {
             si.discount_amount AS discount_amount,
             si.line_kind AS line_kind,
             si.gift_reason AS gift_reason,
+            si.gift_reference_unit_value,
+            si.gift_affectation_code,
             si.facturable_sunat AS facturable_sunat,
             si.affects_stock AS affects_stock,
             (
@@ -1094,6 +1098,8 @@ public class PostgresSaleV2QueryRepository implements SaleV2QueryRepository {
                     .discountAmount(rs.getBigDecimal("discount_amount"))
                     .lineKind(rs.getString("line_kind"))
                     .giftReason(rs.getString("gift_reason"))
+                    .giftReferenceUnitValue(rs.getBigDecimal("gift_reference_unit_value"))
+                    .giftAffectationCode(rs.getString("gift_affectation_code"))
                     .facturableSunat(rs.getBoolean("facturable_sunat"))
                     .affectsStock(rs.getBoolean("affects_stock"))
                     .stockReturnable(rs.getBoolean("stock_returnable"))

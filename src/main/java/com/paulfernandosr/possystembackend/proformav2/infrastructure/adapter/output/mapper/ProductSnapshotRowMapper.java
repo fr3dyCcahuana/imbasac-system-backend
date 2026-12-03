@@ -18,6 +18,7 @@ public class ProductSnapshotRowMapper implements RowMapper<ProductSnapshot> {
                 .factor(rs.getBigDecimal("factor"))
                 .manageBySerial(rs.getBoolean("manage_by_serial"))
                 .facturableSunat(rs.getBoolean("facturable_sunat"))
+                .giftAllowed(rs.getBoolean("gift_allowed"))
                 .affectsStock(rs.getBoolean("affects_stock"))
                 .priceA(rs.getBigDecimal("price_a"))
                 .priceB(rs.getBigDecimal("price_b"))

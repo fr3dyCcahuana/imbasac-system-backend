@@ -26,6 +26,7 @@ public class PostgresProductSnapshotRepository implements ProductSnapshotReposit
               p.factor,
               p.manage_by_serial,
               p.facturable_sunat,
+              p.gift_allowed,
               p.affects_stock,
               p.price_a,
               p.price_b,

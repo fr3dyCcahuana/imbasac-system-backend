@@ -24,6 +24,12 @@ public class MtcAssistedController {
     @PostMapping("/sessions/{id}/answer") public ResponseEntity<SuccessResponse<Result>> answer(Principal principal, @PathVariable String id, @Valid @RequestBody AnswerRequest request) {
         return ok(service.answer(owner(principal), id, request));
     }
+    @GetMapping("/sessions/{id}") public ResponseEntity<SuccessResponse<Challenge>> progress(Principal principal, @PathVariable String id) {
+        return ok(service.progress(owner(principal), id));
+    }
+    @PostMapping("/sessions/{id}/verification") public ResponseEntity<SuccessResponse<Challenge>> interact(Principal principal, @PathVariable String id, @Valid @RequestBody PointerRequest request) {
+        return ok(service.interact(owner(principal), id, request));
+    }
     @DeleteMapping("/sessions/{id}") public ResponseEntity<Void> cancel(Principal principal, @PathVariable String id) {
         service.cancel(owner(principal), id);
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();

@@ -32,6 +32,7 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
 
     private static final BigDecimal GENERIC_CUSTOMER_TOTAL_LIMIT = new BigDecimal("700.00");
 
+    private final FiscalGiftPolicy fiscalGiftPolicy;
     private final UserRepository userRepository;
 
     private final DocumentSeriesRepository documentSeriesRepository;
@@ -82,9 +83,24 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
         List<ProformaItem> sourceProformaItems = List.of();
         if (sourceProforma != null) {
             sourceProformaItems = proformaItemRepository.findByProformaId(sourceProforma.getId());
+            // La proforma es el origen del pedido, no una orden inmutable de emisión.
+            // Validar el carrito y la declaración finales con las mismas reglas de una venta directa.
             request.setItems(filterFacturableItemsForSaleFromProforma(request.getItems(), sourceProformaItems));
         }
 
+        boolean hasFiscalGifts = request.getDocType() != DocType.SIMPLE
+                && request.getItems().stream().anyMatch(i -> i.getLineKind() == LineKind.OBSEQUIO);
+        if (hasFiscalGifts && sourceProforma != null && request.getGiftContext() == null) {
+            boolean legacyBonification = sourceProforma.getGiftContext() == null
+                    && sourceProformaItems.stream().anyMatch(i -> i.getLineKind() == LineKind.OBSEQUIO);
+            if (!legacyBonification) throw new InvalidSaleV2Exception(
+                    "Completa el tratamiento de los obsequios en la venta. Para No gravada, indica la dirección y confirma la entrega en Amazonía.");
+        }
+        String fiscalGiftCode = hasFiscalGifts || request.getGiftContext() != null
+                ? fiscalGiftPolicy.validateContext(request.getGiftContext(), request.getTaxStatus(), hasFiscalGifts) : null;
+        if ("21".equals(fiscalGiftCode) && SaleV2TaxSupport.resolveSunatTaxCategory(request.getTaxStatus(), request.getTaxReason()) != SunatTaxCategory.EXONERADA) {
+            throw new InvalidSaleV2Exception("La transferencia gratuita 21 requiere exoneración; revisa el motivo tributario del comprobante.");
+        }
         Long resolvedSaleSessionId = null;
 
         if (user.requiresCashSession()) {
@@ -154,6 +170,15 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
             }
 
             LineKind kind = item.getLineKind() != null ? item.getLineKind() : LineKind.VENDIDO;
+
+            boolean fiscalGift = kind == LineKind.OBSEQUIO && request.getDocType() != DocType.SIMPLE;
+            if (fiscalGift) {
+                fiscalGiftPolicy.validateLine(product.getGiftAllowed(), product.getFacturableSunat(), product.getAffectsStock(),
+                        product.getManageBySerial(), item.getGiftReason(), item.getGiftReferenceUnitValue());
+                FiscalGiftPolicy.requireValidQuantityAndBase(quantity, item.getGiftReferenceUnitValue());
+            } else if (item.getGiftReferenceUnitValue() != null) {
+                throw new InvalidSaleV2Exception("El valor referencial solo corresponde a una bonificación en factura o boleta.");
+            }
 
             // Obsequio: validaciones - Regla #7
             if (kind == LineKind.OBSEQUIO) {
@@ -283,6 +308,7 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
                     .discountAmount(discountAmount.setScale(4, RoundingMode.HALF_UP))
                     .lineKind(kind)
                     .giftReason(item.getGiftReason())
+                    .giftReferenceUnitValue(item.getGiftReferenceUnitValue())
                     .visibleInDocument(visibleInDocument)
                     .unitCostSnapshot(unitCostSnapshot)
                     .totalCostSnapshot(totalCostSnapshot)
@@ -369,6 +395,8 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
                 request.getNotes()
         );
 
+        if (request.getGiftContext() != null) saleV2Repository.saveGiftContext(saleId, request.getGiftContext());
+
         // Aggregate duplicates and internal proforma items before applying any stock movement.
         // The repository holds product locks until this sale transaction commits or rolls back.
         productStockReservationRepository.prepareStockForSale(
@@ -399,6 +427,9 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
                     line.getRevenueTotal()
             );
 
+            if (line.getGiftReferenceUnitValue() != null) {
+                saleV2Repository.setFiscalGiftReference(saleItemId, line.getGiftReferenceUnitValue(), fiscalGiftCode);
+            }
             if (Boolean.TRUE.equals(line.getProduct().getAffectsStock())) {
                 StockMovementBalance balance = productStockRepository.decreaseOnHandOrFail(line.getProduct().getId(), line.getQuantity());
                 BigDecimal unitCost = nz(line.getUnitCostSnapshot());
@@ -437,7 +468,10 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
 
         // 8) Pago / CxC
         Long arId = null;
-        if (request.getPaymentType() == PaymentType.CONTADO) {
+        boolean freeTransfer = FiscalGiftPolicy.AMAZON_EXEMPT_CODE.equals(fiscalGiftCode) && totals.total.signum() == 0;
+        if (freeTransfer) {
+            // Salida de inventario sin cobro, deuda ni ingreso de caja.
+        } else if (request.getPaymentType() == PaymentType.CONTADO) {
             if (request.getPayment() == null || request.getPayment().getMethod() == null) {
                 throw new InvalidSaleV2Exception("payment.method es obligatorio en CONTADO.");
             }
@@ -459,7 +493,7 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
             customerAccountRepository.recalculate(request.getCustomerId());
         }
 
-        if (request.getPaymentType() == PaymentType.CONTADO && resolvedSaleSessionId != null) {
+        if (!freeTransfer && request.getPaymentType() == PaymentType.CONTADO && resolvedSaleSessionId != null) {
             saleSessionAccumulatorRepository.addSaleIncomeAndDiscount(
                     resolvedSaleSessionId,
                     totals.total,
@@ -636,13 +670,16 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
                                 + line.getProduct().getId());
                     });
 
-            lines.stream()
-                    .filter(line -> line.getLineKind() != LineKind.VENDIDO)
-                    .findAny()
-                    .ifPresent(line -> {
-                        throw new InvalidSaleV2Exception("BOLETA/FACTURA solo permiten lineKind=VENDIDO en el flujo de emisión SUNAT desacoplada actual. productId="
-                                + line.getProduct().getId());
-                    });
+            if (lines.stream().anyMatch(line -> line.getLineKind() == LineKind.OBSEQUIO)) {
+                String code = fiscalGiftPolicy.validateContext(request.getGiftContext(), request.getTaxStatus(), true);
+                FiscalGiftPolicy.validateDocument(code, request.getPaymentType(), totals.total,
+                        lines.stream().anyMatch(line -> line.getLineKind() == LineKind.VENDIDO
+                                && Boolean.TRUE.equals(line.getProduct().getAffectsStock()) && line.getRevenueTotal().signum() > 0));
+                if (FiscalGiftPolicy.AMAZON_EXEMPT_CODE.equals(code) && totals.total.signum() == 0
+                        && lines.stream().anyMatch(line -> line.getLineKind() != LineKind.OBSEQUIO)) {
+                    throw new InvalidSaleV2Exception("Un comprobante sin cobro debe contener únicamente obsequios. Revisa los productos normales con precio cero.");
+                }
+            }
         }
     }
 
@@ -901,6 +938,7 @@ public class CreateSaleV2Service implements CreateSaleV2UseCase {
         private BigDecimal discountAmount;
         private LineKind lineKind;
         private String giftReason;
+        private BigDecimal giftReferenceUnitValue;
         private Boolean visibleInDocument;
         private BigDecimal unitCostSnapshot;
         private BigDecimal totalCostSnapshot;

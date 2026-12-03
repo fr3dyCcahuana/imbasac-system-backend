@@ -7,6 +7,10 @@ import java.util.List;
 import lombok.*;
 
 public interface SaleV2Repository {
+    default void saveGiftContext(Long saleId, com.paulfernandosr.possystembackend.salev2.domain.model.FiscalGiftContext context) {
+        if (context != null) throw new UnsupportedOperationException("Persistencia de obsequios no disponible.");
+    }
+
 
     int updateSourceProformaId(Long saleId, Long proformaId);
 
@@ -57,6 +61,8 @@ public interface SaleV2Repository {
                        BigDecimal unitCostSnapshot,
                        BigDecimal totalCostSnapshot,
                        BigDecimal revenueTotal);
+
+    void setFiscalGiftReference(Long saleItemId, BigDecimal value, String affectationCode);
 
     void updateTotals(Long saleId,
                       BigDecimal subtotal,
@@ -129,6 +135,8 @@ public interface SaleV2Repository {
     @Builder
     class LockedEditableSale {
         private Long id;
+        private Long saleSessionId;
+        private com.paulfernandosr.possystembackend.salev2.domain.model.FiscalGiftContext giftContext;
         private Long customerId;
         private String docType;
         private String series;
@@ -170,6 +178,8 @@ public interface SaleV2Repository {
     @AllArgsConstructor
     @Builder
     class SaleItemForVoid {
+        private BigDecimal giftReferenceUnitValue;
+        private String giftAffectationCode;
         private Long id;
         private Integer lineNumber;
         private Long productId;

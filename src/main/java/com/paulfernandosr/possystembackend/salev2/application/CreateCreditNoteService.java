@@ -98,6 +98,9 @@ public class CreateCreditNoteService implements CreateCreditNoteUseCase {
             throw new InvalidSaleV2Exception("La venta no tiene items para nota de credito.");
         }
 
+        if (saleItems.stream().anyMatch(i -> "OBSEQUIO".equals(i.getLineKind()))) {
+            throw new InvalidSaleV2Exception("La nota de crédito para un comprobante con bonificación requiere revisión de Contabilidad.");
+        }
         Map<Long, SaleCreditNoteRepository.SaleItemForCreditNote> itemById = saleItems.stream()
                 .filter(i -> Boolean.TRUE.equals(i.getVisibleInDocument()))
                 .filter(i -> "VENDIDO".equalsIgnoreCase(blankIfNull(i.getLineKind())))

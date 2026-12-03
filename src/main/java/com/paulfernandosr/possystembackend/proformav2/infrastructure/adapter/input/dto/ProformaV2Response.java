@@ -1,5 +1,6 @@
 package com.paulfernandosr.possystembackend.proformav2.infrastructure.adapter.input.dto;
 
+import com.paulfernandosr.possystembackend.salev2.domain.model.LineKind;
 import lombok.*;
 
 import java.math.BigDecimal;
@@ -46,6 +47,7 @@ public class ProformaV2Response {
     private Integer creditDays;
     private String dueDate;
 
+    private com.paulfernandosr.possystembackend.salev2.domain.model.FiscalGiftContext giftContext;
     private String notes;
 
     private BigDecimal subtotal;
@@ -81,6 +83,9 @@ public class ProformaV2Response {
         private BigDecimal discountPercent;
         private BigDecimal discountAmount;
         private BigDecimal lineSubtotal;
+        private LineKind lineKind;
+        private String giftReason;
+        private BigDecimal giftReferenceUnitValue;
 
         private Boolean facturableSunat;
         private Boolean affectsStock;

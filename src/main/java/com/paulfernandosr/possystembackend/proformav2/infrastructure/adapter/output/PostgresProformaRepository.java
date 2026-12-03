@@ -99,7 +99,7 @@ public class PostgresProformaRepository implements ProformaRepository {
           customer_id, customer_doc_type, customer_doc_number, customer_name, customer_address,
           customer_ubigeo, customer_department, customer_province, customer_district,
           payment_type, credit_days, due_date,
-          notes,
+          notes, gift_context,
 
           subtotal, discount_total, total,
           status,
@@ -115,7 +115,7 @@ public class PostgresProformaRepository implements ProformaRepository {
           ?, ?, ?, ?, ?,
           ?, ?, ?, ?,
           ?, ?, ?,
-          ?,
+          ?, ?::jsonb,
 
           ?, ?, ?,
           ?,
@@ -157,6 +157,7 @@ public class PostgresProformaRepository implements ProformaRepository {
                         proforma.getDueDate() != null ? java.sql.Date.valueOf(proforma.getDueDate()) : null,
 
                         proforma.getNotes(),
+                        proforma.getGiftContext() == null ? null : proforma.getGiftContext().toJson(),
 
                         proforma.getSubtotal(),
                         proforma.getDiscountTotal(),
@@ -411,6 +412,7 @@ public class PostgresProformaRepository implements ProformaRepository {
                    credit_days = ?,
                    due_date = ?,
                    notes = ?,
+                    gift_context = ?::jsonb,
                    subtotal = ?,
                    discount_total = ?,
                    total = ?,
@@ -443,6 +445,7 @@ public class PostgresProformaRepository implements ProformaRepository {
                         proforma.getCreditDays(),
                         proforma.getDueDate() != null ? java.sql.Date.valueOf(proforma.getDueDate()) : null,
                         proforma.getNotes(),
+                        proforma.getGiftContext() == null ? null : proforma.getGiftContext().toJson(),
 
                         proforma.getSubtotal(),
                         proforma.getDiscountTotal(),

@@ -42,6 +42,9 @@ public class GuideRemissionData {
     private String numeroDocumentoTransporte;
     private String entidadTransporte;
 
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
+    private ManualDriverLicenseReview driverLicenseManualReview;
+
     private String conductorDni;
     private String conductorNombres;
     private String conductorApellidos;

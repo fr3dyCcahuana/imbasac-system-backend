@@ -153,6 +153,7 @@ public class EmitGuideRemissionService implements EmitGuideRemissionUseCase {
                 .numeroMtcTransporte(document.getLegacyTransportMtcNumber())
                 .numeroDocumentoTransporte(document.getTransporterDocumentNumber())
                 .entidadTransporte(document.getTransporterName())
+                .driverLicenseManualReview(document.getDriverLicenseManualReview())
                 .conductorDni(document.getDriverDni())
                 .conductorNombres(document.getDriverFullName())
                 .conductorApellidos("-")

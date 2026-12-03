@@ -1,5 +1,6 @@
 package com.paulfernandosr.possystembackend.sale.infrastructure.adapter.output.sunat;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.*;
 
@@ -96,6 +97,10 @@ public class DocumentRequest {
         private String totalTaxed;
         @JsonProperty("total_igv")
         private String totalIgv;
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        @JsonProperty("amazon_exonerada")
+        private Boolean amazonExemption;
+
         @JsonProperty("total_exonerada")
         private String totalExempted;
         @JsonProperty("total_inafecta")
@@ -131,6 +136,9 @@ public class DocumentRequest {
         private String quantity;
         @JsonProperty("precio_base")
         private String basePrice;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonProperty("valor_referencial_unitario")
+        private String giftReferenceUnitValue;
         @JsonProperty("codigo_sunat")
         private String sunatCode;
         @JsonProperty("codigo_producto")

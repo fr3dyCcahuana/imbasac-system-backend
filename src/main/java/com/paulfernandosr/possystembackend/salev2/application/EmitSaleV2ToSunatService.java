@@ -102,10 +102,10 @@ public class EmitSaleV2ToSunatService implements EmitSaleV2ToSunatUseCase {
         }
 
         visibleItems.stream()
-                .filter(i -> !"VENDIDO".equalsIgnoreCase(blankIfNull(i.getLineKind())))
+                .filter(i -> !"VENDIDO".equalsIgnoreCase(blankIfNull(i.getLineKind())) && !"OBSEQUIO".equals(i.getLineKind()))
                 .findAny()
                 .ifPresent(i -> {
-                    throw new InvalidSaleV2Exception("La emisión SUNAT desacoplada no soporta obsequios u otros tipos de línea. Línea=" + i.getLineNumber());
+                    throw new InvalidSaleV2Exception("Tipo de línea no admitido para emitir el comprobante. Revisa la línea " + i.getLineNumber());
                 });
 
         validateMotorcycleItems(visibleItems);

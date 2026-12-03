@@ -2,6 +2,7 @@ package com.paulfernandosr.possystembackend.proformav2.infrastructure.adapter.in
 
 import com.paulfernandosr.possystembackend.salev2.domain.model.PaymentType;
 import com.paulfernandosr.possystembackend.salev2.domain.model.TaxStatus;
+import com.paulfernandosr.possystembackend.salev2.domain.model.LineKind;
 import lombok.*;
 
 import java.math.BigDecimal;
@@ -40,6 +41,9 @@ public class CreateProformaV2Request {
     private Integer creditDays;
     private String dueDate;         // yyyy-MM-dd (opcional)
 
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private com.paulfernandosr.possystembackend.salev2.domain.model.FiscalGiftContext giftContext;
+
     private String notes;
     private List<Item> items;
 
@@ -61,5 +65,8 @@ public class CreateProformaV2Request {
          * Si no se envía, se toma el precio según priceList A/B/C/D.
          */
         private BigDecimal unitPriceOverride;
+        private LineKind lineKind;
+        private String giftReason;
+        private BigDecimal giftReferenceUnitValue;
     }
 }

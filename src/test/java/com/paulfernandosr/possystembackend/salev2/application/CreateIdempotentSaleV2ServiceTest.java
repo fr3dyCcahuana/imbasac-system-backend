@@ -37,6 +37,19 @@ class CreateIdempotentSaleV2ServiceTest {
     private final CreateIdempotentSaleV2Service service =
             new CreateIdempotentSaleV2Service(createSale, users, repository, mapper);
 
+    @Test
+    void giftReferenceIsOmittedForLegacyRequestsAndChangesTheFingerprintWhenPresent() {
+        var item = SaleV2CreateRequest.Item.builder().productId(10L).quantity(BigDecimal.ONE).build();
+        var request = request();
+        request.setItems(List.of(item));
+        assertThat(mapper.valueToTree(item).has("giftReferenceUnitValue")).isFalse();
+        String before = service.requestHash(request);
+        item.setGiftReferenceUnitValue(new BigDecimal("10.123456"));
+        assertThat(service.requestHash(request)).isNotEqualTo(before);
+        item.setGiftReferenceUnitValue(null);
+        assertThat(service.requestHash(request)).isEqualTo(before);
+    }
+
     @BeforeEach
     void userExists() {
         when(users.findByUsername("seller")).thenReturn(Optional.of(new User(7L)));

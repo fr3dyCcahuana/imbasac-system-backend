@@ -23,6 +23,33 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class PostgresGuideRemissionRepository implements GuideRemissionRepository {
 
+    private static final com.fasterxml.jackson.databind.ObjectMapper REVIEW_JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+
+    private ManualDriverLicenseReview readManualReview(String value) {
+        if (value == null || "null".equals(value)) return null;
+        try { return REVIEW_JSON.readValue(value, ManualDriverLicenseReview.class); }
+        catch (com.fasterxml.jackson.core.JsonProcessingException e) { throw new IllegalStateException("No se pudo leer el registro de revisión manual de licencia.", e); }
+    }
+
+    private void saveManualReview(Long id, ManualDriverLicenseReview review) {
+        boolean available = jdbcClient.sql("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'guide_remissions' AND column_name = 'driver_license_manual_review')").query(Boolean.class).single();
+        if (!available) {
+            if (review != null) throw new InvalidGuideRemissionException("La revisión manual aún no está habilitada en la base de datos. Solicita a administración aplicar la actualización de revisión manual MTC; la guía no se guardó.");
+            return;
+        }
+        String json = null;
+        if (review != null) {
+            var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+            if (auth == null || !auth.isAuthenticated() || "anonymousUser".equals(auth.getName())) throw new InvalidGuideRemissionException("Inicia sesión para registrar la revisión manual.");
+            review.setRecordedBy(auth.getName());
+            review.setRecordedAt(OffsetDateTime.now(GRE_DEFAULT_ZONE).toString());
+            try { json = REVIEW_JSON.writeValueAsString(review); }
+            catch (com.fasterxml.jackson.core.JsonProcessingException e) { throw new IllegalStateException("No se pudo guardar la revisión manual.", e); }
+        }
+        jdbcClient.sql("UPDATE guide_remissions SET driver_license_manual_review = CAST(:review AS jsonb) WHERE id = :id")
+                .param("review", json).param("id", id).update();
+    }
+
     private static final ZoneId GRE_DEFAULT_ZONE = ZoneId.of("America/Lima");
     private final JdbcClient jdbcClient;
 
@@ -65,6 +92,9 @@ public class PostgresGuideRemissionRepository implements GuideRemissionRepositor
             deleteRelatedDocuments(existingId);
         }
 
+        if (response == null) {
+            saveManualReview(existingId, request.getGuia().getDriverLicenseManualReview());
+        }
         insertRelatedDocuments(existingId, request.getRelatedDocuments());
         insertItems(existingId, request.getItems());
     }
@@ -189,6 +219,7 @@ public class PostgresGuideRemissionRepository implements GuideRemissionRepositor
                        legacy_transport_entity_id,
                        legacy_transport_mtc_number,
                        driver_dni,
+                       to_jsonb(guide_remissions)->'driver_license_manual_review' AS driver_license_manual_review,
                        driver_full_name,
                        driver_license,
                        vehicle_plate,
@@ -236,6 +267,7 @@ public class PostgresGuideRemissionRepository implements GuideRemissionRepositor
                         .transporterName(rs.getString("transporter_name"))
                         .legacyTransportEntityId(rs.getString("legacy_transport_entity_id"))
                         .legacyTransportMtcNumber(rs.getString("legacy_transport_mtc_number"))
+                        .driverLicenseManualReview(readManualReview(rs.getString("driver_license_manual_review")))
                         .driverDni(rs.getString("driver_dni"))
                         .driverFullName(rs.getString("driver_full_name"))
                         .driverLicense(rs.getString("driver_license"))

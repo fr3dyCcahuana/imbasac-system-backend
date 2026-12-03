@@ -59,20 +59,70 @@ public class MtcAssistedService {
         session.busy.set(true);
         try {
             MtcAssistedBrowser.ChallengeView view = call(session, () -> openChallenge(session));
-            session.optionCount = view.options().size();
             session.expiresAt = clock.instant().plusSeconds(Math.max(30, properties.getSessionTtlSeconds()));
-            return new Challenge(session.id, session.challengeId, type, document, view.question(), view.options(), session.expiresAt);
+            return challenge(session, view);
         } catch (RuntimeException e) { close(session); throw e; }
         finally { session.busy.set(false); }
+    }
+
+    public Challenge progress(String owner, String id) { return continueVerification(owner, id, null); }
+    public Challenge interact(String owner, String id, PointerRequest pointer) { return continueVerification(owner, id, pointer); }
+
+    private Challenge continueVerification(String owner, String id, PointerRequest pointer) {
+        requireEnabled();
+        Session session = owned(owner, id);
+        requireFresh(session);
+        if (!session.busy.compareAndSet(false, true)) throw new MtcAssistedException(409, "MTC_SESSION_BUSY", "La consulta ya está en proceso. Espera un momento.");
+        try {
+            return call(session, () -> {
+                if (session.closed.get()) throw new MtcAssistedException(404, "MTC_SESSION_NOT_FOUND", "La consulta ya no está disponible.");
+                requireFresh(session);
+                if (pointer != null) {
+                    if (session.view.verification() == null || !Objects.equals(session.frameId, pointer.frameId())) {
+                        throw new MtcAssistedException(409, "MTC_VERIFICATION_CHANGED", "El cuadro cambió. Actualízalo antes de volver a pulsar.");
+                    }
+                    if (pointer.x() == null || pointer.y() == null || pointer.x() < 0 || pointer.y() < 0
+                            || pointer.x() >= session.view.verification().width() || pointer.y() >= session.view.verification().height()) {
+                        throw new MtcAssistedException(400, "MTC_VERIFICATION_CLICK_OUTSIDE", "Pulsa dentro del recuadro de verificación del portal.");
+                    }
+                    session.frameId = null; // A lost response must be reconciled by reading; never repeat the pointer automatically.
+                    return challenge(session, session.browser.clickVerification(pointer.x(), pointer.y()));
+                }
+                if (System.nanoTime() < session.nextRefreshNanos) {
+                    throw new MtcAssistedException(429, "MTC_REFRESH_TOO_FAST", "Espera un momento antes de actualizar el cuadro.");
+                }
+                session.nextRefreshNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(750);
+                return challenge(session, session.view.verification() == null ? session.view : session.browser.refresh());
+            });
+        } catch (MtcAssistedException e) {
+            if (!Set.of("MTC_VERIFICATION_CHANGED", "MTC_VERIFICATION_CLICK_OUTSIDE", "MTC_REFRESH_TOO_FAST").contains(e.code())) close(session);
+            throw e;
+        } catch (RuntimeException e) { close(session); throw e; }
+        finally { session.busy.set(false); }
+    }
+
+    private Challenge challenge(Session session, MtcAssistedBrowser.ChallengeView view) {
+        session.view = view;
+        session.optionCount = view.options().size();
+        var verification = view.verification();
+        session.frameId = verification == null ? null : UUID.randomUUID().toString();
+        return new Challenge(session.id, session.challengeId, session.documentType, session.document, view.question(), view.options(), session.expiresAt,
+                verification == null ? "IMAGE_SELECTION" : "PORTAL_VERIFICATION", verification == null ? null :
+                new Verification(session.frameId, verification.image(), verification.width(), verification.height(), verification.interactive()));
+    }
+
+    private void requireFresh(Session session) {
+        if (!clock.instant().isBefore(session.expiresAt)) {
+            close(session);
+            throw new MtcAssistedException(410, "MTC_SESSION_EXPIRED", "La consulta venció. Inicia otra consulta y completa nuevamente la verificación.");
+        }
     }
 
     public Result answer(String owner, String id, AnswerRequest answer) {
         requireEnabled();
         Session session = owned(owner, id);
-        if (!clock.instant().isBefore(session.expiresAt)) {
-            close(session);
-            throw new MtcAssistedException(410, "MTC_SESSION_EXPIRED", "La consulta venció. Genera un nuevo desafío.");
-        }
+        requireFresh(session);
+        if (session.view.verification() != null) throw new MtcAssistedException(409, "MTC_PORTAL_VERIFICATION_REQUIRED", "Completa primero la verificación del portal y espera las imágenes del MTC.");
         if (!Objects.equals(session.challengeId, answer.challengeId())) {
             throw new MtcAssistedException(409, "MTC_CHALLENGE_CHANGED", "El desafío corresponde a otra consulta.");
         }
@@ -119,7 +169,7 @@ public class MtcAssistedService {
     }
     private Session owned(String owner, String id) {
         Session session = sessions.get(id);
-        if (session == null || !Objects.equals(owner, session.owner)) {
+        if (session == null || session.closed.get() || !Objects.equals(owner, session.owner)) {
             throw new MtcAssistedException(404, "MTC_SESSION_NOT_FOUND", "La consulta no está disponible. Genera un nuevo desafío.");
         }
         return session;
@@ -193,6 +243,9 @@ public class MtcAssistedService {
         });
         volatile Instant expiresAt = Instant.now().plusSeconds(180);
         volatile int optionCount;
+        volatile MtcAssistedBrowser.ChallengeView view;
+        volatile String frameId;
+        volatile long nextRefreshNanos;
         MtcAssistedBrowser browser;
         Session(String owner, String documentType, String document) { this.owner = owner; this.documentType = documentType; this.document = document; }
     }

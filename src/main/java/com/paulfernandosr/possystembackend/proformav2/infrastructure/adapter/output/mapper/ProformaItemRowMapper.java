@@ -1,6 +1,7 @@
 package com.paulfernandosr.possystembackend.proformav2.infrastructure.adapter.output.mapper;
 
 import com.paulfernandosr.possystembackend.proformav2.domain.ProformaItem;
+import com.paulfernandosr.possystembackend.salev2.domain.model.LineKind;
 import org.springframework.jdbc.core.RowMapper;
 
 import java.sql.ResultSet;
@@ -23,6 +24,9 @@ public class ProformaItemRowMapper implements RowMapper<ProformaItem> {
                 .discountPercent(rs.getBigDecimal("discount_percent"))
                 .discountAmount(rs.getBigDecimal("discount_amount"))
                 .lineSubtotal(rs.getBigDecimal("line_subtotal"))
+                .lineKind(LineKind.valueOf(rs.getString("line_kind")))
+                .giftReason(rs.getString("gift_reason"))
+                .giftReferenceUnitValue(rs.getBigDecimal("gift_reference_unit_value"))
                 .facturableSunat(rs.getBoolean("facturable_sunat"))
                 .affectsStock(rs.getBoolean("affects_stock"))
                 .createdAt(rs.getTimestamp("created_at").toLocalDateTime())
