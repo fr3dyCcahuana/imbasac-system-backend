@@ -46,6 +46,7 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
     private final ObjectMapper objectMapper;
     private final FiscalGiftPolicy fiscalGiftPolicy;
     private final SaleSessionAccumulatorRepository saleSessionAccumulatorRepository;
+    private final CounterSaleConversionSupport conversionSupport;
 
     private final CostPolicy costPolicy = CostPolicy.PROMEDIO;
 
@@ -65,6 +66,8 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         if (current == null) {
             throw new InvalidSaleV2Exception("Venta no encontrada: " + saleId);
         }
+        boolean converted = conversionSupport.isConverted(saleId);
+        if (converted) conversionSupport.assertEditable(saleId, request.getExpectedUpdatedAt(), true);
 
         if (!"EMITIDA".equalsIgnoreCase(current.getStatus())) {
             throw new InvalidSaleV2Exception("Solo se puede editar una venta EMITIDA. Estado actual: " + current.getStatus());
@@ -78,6 +81,8 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         PaymentType originalPaymentType = PaymentType.valueOf(current.getPaymentType());
         PaymentType paymentType = request.getPaymentType() != null ? request.getPaymentType() : originalPaymentType;
         boolean paymentTypeChanged = paymentType != originalPaymentType;
+        if (converted && paymentTypeChanged) throw new InvalidSaleV2Exception("La venta conserva el cobro de Ventanilla. Registre el ajuste del pago mediante conciliación.");
+        if (converted) request.getItems().forEach(item -> item.setStockAlreadyDiscounted(false));
         PriceList priceList = request.getPriceList() != null
                 ? request.getPriceList()
                 : PriceList.valueOf(current.getPriceList());
@@ -165,6 +170,7 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         customerDocType = normalizedCustomer.docType;
         customerDocNumber = normalizedCustomer.docNumber;
         customerName = normalizedCustomer.name;
+        if (converted && "GEN".equals(customerDocType)) customerId = null;
 
         validateDocumentRules(docType, customerDocType, customerDocNumber, totals, taxStatus, taxReason, computedLines);
 
@@ -218,7 +224,7 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
         }
 
         for (var item : previousItems) {
-            if (Boolean.TRUE.equals(item.getAffectsStock())) {
+            if (!converted && Boolean.TRUE.equals(item.getAffectsStock())) {
                 BigDecimal qty = nz(item.getQuantity());
                 if (qty.signum() <= 0) continue;
 
@@ -269,7 +275,7 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
             if (hasFiscalGifts && line.getLineKind() == LineKind.OBSEQUIO) {
                 saleV2Repository.setFiscalGiftReference(saleItemId, line.getGiftReferenceUnitValue(), giftCode);
             }
-            if (Boolean.TRUE.equals(line.getAffectsStock())) {
+            if (!converted && Boolean.TRUE.equals(line.getAffectsStock())) {
                 StockMovementBalance balance = productStockRepository.decreaseOnHandOrFail(line.getProduct().getId(), line.getQuantity());
                 BigDecimal unitCost = nz(line.getUnitCostSnapshot());
                 BigDecimal totalCost = line.getTotalCostSnapshot() != null
@@ -292,6 +298,8 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
                 }
             }
         }
+
+        if (converted) conversionSupport.adjustStock(previousItems, saleV2Repository.findItemsBySaleId(saleId));
 
         saleV2Repository.updateHeaderForAdminEdit(
                 saleId,
@@ -375,7 +383,10 @@ public class AdminEditSaleV2BeforeSunatService implements AdminEditSaleV2BeforeS
                 throw new InvalidSaleV2Exception("No se puede cambiar el tipo de pago porque la caja original está cerrada o no disponible. No se guardaron los cambios. Revisa la caja con administración.");
             }
         }
-        if (paymentType == PaymentType.CONTADO) {
+        if (converted) {
+            // Payment is the original receipt from Ventanilla. The difference with the
+            // edited total remains available for reconciliation, without inventing a refund.
+        } else if (paymentType == PaymentType.CONTADO) {
             if (currentAr != null) {
                 accountsReceivableRepository.deleteBySaleId(saleId);
                 if (current.getCustomerId() != null) customerAccountRepository.recalculate(current.getCustomerId());

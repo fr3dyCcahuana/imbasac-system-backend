@@ -21,6 +21,8 @@ public class PostgresSaleV2CounterSaleCompositionRepository implements SaleV2Cou
             return List.of();
         }
         String placeholders = counterSaleIds.stream().map(id -> "?").collect(Collectors.joining(","));
+        jdbcClient.sql("SELECT id FROM counter_sale WHERE id IN (" + placeholders + ") ORDER BY id FOR UPDATE")
+                .params(counterSaleIds.toArray()).query(Long.class).list();
         String sql = String.format("""
             SELECT cs.id,
                    cs.series,
@@ -45,10 +47,11 @@ public class PostgresSaleV2CounterSaleCompositionRepository implements SaleV2Cou
                          FROM counter_sale_sunat_combo_member m
                          JOIN counter_sale_sunat_combo c ON c.id = m.combo_id
                         WHERE m.counter_sale_id = cs.id
-                          AND c.combo_status IN ('PENDING', 'ERROR_COMUNICACION', 'ERROR')
+                          AND c.combo_status IN ('PENDING', 'ERROR_COMUNICACION', 'ERROR', 'RECHAZADO', 'ACEPTADO')
                    ) AS has_pending_direct_combo
               FROM counter_sale cs
              WHERE cs.id IN (%s)
+             ORDER BY cs.id
              FOR UPDATE
         """, placeholders);
         return jdbcClient.sql(sql)

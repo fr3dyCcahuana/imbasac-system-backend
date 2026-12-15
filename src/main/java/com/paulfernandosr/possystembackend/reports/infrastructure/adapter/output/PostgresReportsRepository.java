@@ -308,6 +308,7 @@ public class PostgresReportsRepository implements ReportsRepository {
                   SELECT
                     'COUNTER_SALE' AS source,
                     cs.id AS doc_id,
+                    COALESCE(cs.total, 0) AS original_total,
                     COALESCE(cs.total, 0) AS commercial_total,
                     CASE
                       WHEN COALESCE(sunat.sunat_total, 0) > 0
@@ -332,7 +333,7 @@ public class PostgresReportsRepository implements ReportsRepository {
                     FROM (
                       SELECT
                         li.counter_sale_id,
-                        li.emitted_revenue_total,
+                        li.emitted_revenue_total * CASE WHEN s.tax_status = 'GRAVADA' THEN 1 + COALESCE(s.igv_rate, 18) / 100 ELSE 1 END AS emitted_revenue_total,
                         s.tax_status
                       FROM sale_counter_sale_sunat_link_item li
                       JOIN sale_counter_sale_sunat_link l
@@ -347,12 +348,12 @@ public class PostgresReportsRepository implements ReportsRepository {
 
                       SELECT
                         cl.counter_sale_id,
-                        cl.emitted_revenue_total,
+                        cl.emitted_revenue_total * CASE WHEN s.tax_status = 'GRAVADA' THEN 1 + COALESCE(s.igv_rate, 18) / 100 ELSE 1 END AS emitted_revenue_total,
                         s.tax_status
                       FROM counter_sale_sunat_combo_line cl
                       JOIN counter_sale_sunat_combo c ON c.id = cl.combo_id
                       JOIN sale s ON s.id = c.generated_sale_id
-                      WHERE c.combo_status = 'ACEPTADO'
+                      WHERE c.conversion_key IS NULL AND c.combo_status = 'ACEPTADO'
                         AND s.status = 'EMITIDA'
                         AND s.sunat_status = 'ACEPTADO'
                     ) x
@@ -364,8 +365,26 @@ public class PostgresReportsRepository implements ReportsRepository {
                   UNION ALL
 
                   SELECT
+                    'COUNTER_SALE' AS source,
+                    s.id AS doc_id,
+                    (SELECT COALESCE(SUM(m.counter_sale_total),0) FROM counter_sale_sunat_combo_member m WHERE m.combo_id = c.id) AS original_total,
+                    s.total AS commercial_total,
+                    CASE WHEN s.tax_status = 'GRAVADA' THEN s.total ELSE 0 END AS commercial_taxed_total,
+                    CASE WHEN s.tax_status = 'GRAVADA' THEN 0 ELSE s.total END AS commercial_non_taxed_total,
+                    s.total AS sunat_total,
+                    CASE WHEN s.tax_status = 'GRAVADA' THEN s.total ELSE 0 END AS sunat_taxed_total,
+                    CASE WHEN s.tax_status = 'GRAVADA' THEN 0 ELSE s.total END AS sunat_non_taxed_total
+                  FROM counter_sale_sunat_combo c JOIN sale s ON s.id = c.generated_sale_id
+                  WHERE c.conversion_key IS NOT NULL AND c.combo_status = 'ACEPTADO'
+                    AND s.status = 'EMITIDA' AND s.sunat_status = 'ACEPTADO'
+                    AND s.issue_date BETWEEN ? AND ?
+
+                  UNION ALL
+
+                  SELECT
                     'CONTRACT' AS source,
                     c.id AS doc_id,
+                    COALESCE(c.total_amount, c.cash_price, 0) AS original_total,
                     COALESCE(c.total_amount, c.cash_price, 0) AS commercial_total,
                     CASE WHEN s.tax_status = 'GRAVADA' THEN COALESCE(c.total_amount, c.cash_price, 0) ELSE 0 END AS commercial_taxed_total,
                     CASE WHEN s.tax_status = 'GRAVADA' THEN 0 ELSE COALESCE(c.total_amount, c.cash_price, 0) END AS commercial_non_taxed_total,
@@ -384,6 +403,7 @@ public class PostgresReportsRepository implements ReportsRepository {
                   SELECT
                     'PROFORMA' AS source,
                     p.id AS doc_id,
+                    COALESCE(p.total, 0) AS original_total,
                     COALESCE(p.total, 0) AS commercial_total,
                     CASE WHEN s.tax_status = 'GRAVADA' THEN COALESCE(p.total, 0) ELSE 0 END AS commercial_taxed_total,
                     CASE WHEN s.tax_status = 'GRAVADA' THEN 0 ELSE COALESCE(p.total, 0) END AS commercial_non_taxed_total,
@@ -405,6 +425,8 @@ public class PostgresReportsRepository implements ReportsRepository {
                     WHEN 'PROFORMA' THEN 'Proformas'
                     ELSE source
                   END AS label,
+                  COALESCE(SUM(original_total), 0) AS original_total,
+                  COALESCE(SUM(commercial_total - original_total), 0) AS commercial_adjustment,
                   COALESCE(SUM(commercial_total), 0) AS commercial_total,
                   COALESCE(SUM(sunat_total), 0) AS sunat_total,
                   COALESCE(SUM(commercial_total - sunat_total), 0) AS difference,
@@ -430,10 +452,12 @@ public class PostgresReportsRepository implements ReportsRepository {
                 """;
 
         return jdbcClient.sql(sql)
-                .params(from, to, from, to, from, to)
+                .params(from, to, from, to, from, to, from, to)
                 .query((rs, rowNum) -> SunatComparisonResponse.builder()
                         .source(rs.getString("source"))
                         .label(rs.getString("label"))
+                        .originalCommercialTotal(rs.getBigDecimal("original_total"))
+                        .commercialAdjustment(rs.getBigDecimal("commercial_adjustment"))
                         .commercialTotal(rs.getBigDecimal("commercial_total"))
                         .sunatTotal(rs.getBigDecimal("sunat_total"))
                         .difference(rs.getBigDecimal("difference"))
@@ -966,7 +990,7 @@ public class PostgresReportsRepository implements ReportsRepository {
                   COALESCE(cs.total, 0) AS total_sales,
                   COALESCE(costs.total_cost, 0) AS total_cost,
                   COALESCE(cs.total, 0) - COALESCE(costs.total_cost, 0) AS gross_profit
-                FROM counter_sale cs
+                FROM report_counter_sale_effective cs
                 JOIN (
                   SELECT DISTINCT l.counter_sale_id
                   FROM sale_counter_sale_sunat_link l
@@ -987,7 +1011,7 @@ public class PostgresReportsRepository implements ReportsRepository {
                   SELECT
                     counter_sale_id,
                     COALESCE(SUM(COALESCE(total_cost_snapshot, 0)), 0) AS total_cost
-                  FROM counter_sale_item
+                  FROM report_counter_sale_item_effective
                   WHERE line_kind = 'VENDIDO'
                   GROUP BY counter_sale_id
                 ) costs ON costs.counter_sale_id = cs.id
@@ -1054,7 +1078,7 @@ public class PostgresReportsRepository implements ReportsRepository {
                   COALESCE(u.username, 'SIN_USUARIO') AS seller_username,
                   COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.username, 'SIN USUARIO') AS seller_name,
                   COALESCE(cs.total, 0) AS total_sales
-                FROM counter_sale cs
+                FROM report_counter_sale_effective cs
                 JOIN (
                   SELECT DISTINCT l.counter_sale_id
                   FROM sale_counter_sale_sunat_link l
@@ -1131,7 +1155,7 @@ public class PostgresReportsRepository implements ReportsRepository {
                   COALESCE(NULLIF(TRIM(p.category), ''), '') AS category,
                   COALESCE(csi.quantity, 0) AS quantity,
                   COALESCE(csi.revenue_total, 0) AS eligible_sales
-                FROM counter_sale cs
+                FROM report_counter_sale_effective cs
                 JOIN (
                   SELECT DISTINCT l.counter_sale_id
                   FROM sale_counter_sale_sunat_link l
@@ -1148,7 +1172,7 @@ public class PostgresReportsRepository implements ReportsRepository {
                     AND s.status = 'EMITIDA'
                     AND s.sunat_status = 'ACEPTADO'
                 ) accepted ON accepted.counter_sale_id = cs.id
-                JOIN counter_sale_item csi ON csi.counter_sale_id = cs.id
+                JOIN report_counter_sale_item_effective csi ON csi.counter_sale_id = cs.id
                 LEFT JOIN product p ON p.id = csi.product_id
                 LEFT JOIN users u ON u.id = cs.created_by
                 WHERE cs.status = 'EMITIDA'
@@ -1231,7 +1255,7 @@ public class PostgresReportsRepository implements ReportsRepository {
                   COALESCE(csi.quantity, 0) AS quantity,
                   COALESCE(csi.revenue_total, 0) AS total_sales,
                   COALESCE(csi.revenue_total, 0) - COALESCE(csi.total_cost_snapshot, 0) AS total_profit
-                FROM counter_sale cs
+                FROM report_counter_sale_effective cs
                 JOIN (
                   SELECT DISTINCT l.counter_sale_id
                   FROM sale_counter_sale_sunat_link l
@@ -1248,7 +1272,7 @@ public class PostgresReportsRepository implements ReportsRepository {
                     AND s.status = 'EMITIDA'
                     AND s.sunat_status = 'ACEPTADO'
                 ) accepted ON accepted.counter_sale_id = cs.id
-                JOIN counter_sale_item csi ON csi.counter_sale_id = cs.id
+                JOIN report_counter_sale_item_effective csi ON csi.counter_sale_id = cs.id
                 LEFT JOIN product p ON p.id = csi.product_id
                 WHERE cs.status = 'EMITIDA'
                   AND cs.issue_date BETWEEN ? AND ?

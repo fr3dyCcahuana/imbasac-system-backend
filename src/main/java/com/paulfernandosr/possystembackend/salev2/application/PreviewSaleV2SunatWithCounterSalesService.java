@@ -22,6 +22,7 @@ public class PreviewSaleV2SunatWithCounterSalesService implements PreviewSaleV2S
     @Override
     public SaleV2ComposeSunatPreviewResponse preview(Long saleId, SaleV2ComposeSunatRequest request) {
         SaleV2DetailResponse sale = getSaleV2UseCase.getById(saleId);
+        if (Boolean.TRUE.equals(sale.getConvertedFromCounterSale())) throw new com.paulfernandosr.possystembackend.salev2.domain.exception.InvalidSaleV2Exception("Edite los productos desde la venta convertida y emita su comprobante.");
         List<CounterSaleDetailResponse> counterSales = new ArrayList<>();
         if (request != null && request.getCounterSales() != null) {
             for (SaleV2ComposeSunatRequest.CounterSaleSelection selection : request.getCounterSales()) {

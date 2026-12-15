@@ -65,6 +65,22 @@ class AdminEditFiscalGiftTest {
         when(stocks.decreaseOnHandOrFail(anyLong(), any())).thenReturn(balance);
     }
     @AfterEach void cleanup() { SecurityContextHolder.clearContext(); }
+    @Test void convertedSaleCanSwitchToGenericCustomerWithoutRetainingPreviousIdentityOrChangingReceipt() {
+        when(dep(CounterSaleConversionSupport.class).isConverted(61L)).thenReturn(true);
+        current.setCustomerId(99L);
+        current.setCustomerDocType("RUC");
+        var body = SaleV2AdminEditRequest.builder().customerDocType("GEN").customerDocNumber("0").customerName("VENTA DIARIA")
+                .customerAddress("-").editReason("Corregir cliente de venta convertida")
+                .items(List.of(SaleV2AdminEditRequest.Item.builder().productId(20L).quantity(BigDecimal.ONE)
+                        .lineKind(LineKind.VENDIDO).unitPriceOverride(new BigDecimal("100")).build()))
+                .payment(SaleV2AdminEditRequest.Payment.builder().method(PaymentMethod.EFECTIVO).build()).build();
+        service.edit(61L, body, "seller");
+        var header = mockingDetails(sales).getInvocations().stream()
+                .filter(call -> call.getMethod().getName().equals("updateHeaderForAdminEdit")).findFirst().orElseThrow();
+        assertThat(header.getArguments()[3]).isNull();
+        assertThat(header.getArguments()[4]).isEqualTo("GEN");
+        verifyNoInteractions(payments, cash);
+    }
     @SuppressWarnings("unchecked") private <T> T dep(Class<T> type) { return (T) dependencies.get(type); }
     private FiscalGiftContext context(TaxStatus tax) {
         return FiscalGiftContext.builder().affectationCode(tax == TaxStatus.NO_GRAVADA ? "21" : "31")

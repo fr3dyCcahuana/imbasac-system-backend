@@ -13,6 +13,10 @@ import java.util.List;
 @Builder
 public class CounterSaleSunatCombinationRequest {
     private String customerMode;
+    private Long customerId;
+    private Long customerAddressId;
+    private String docType;
+    private java.util.UUID conversionKey;
     private List<Long> additionalCounterSaleIds;
     private List<LineOverride> lineOverrides;
     private String series;

@@ -14,6 +14,7 @@ import java.util.List;
 public class GetSaleV2Service implements GetSaleV2UseCase {
 
     private final SaleV2QueryRepository saleV2QueryRepository;
+    private final CounterSaleConversionSupport conversionSupport;
 
     @Override
     public SaleV2DetailResponse getById(Long saleId) {
@@ -36,6 +37,12 @@ public class GetSaleV2Service implements GetSaleV2UseCase {
         }
 
         header.setCounterSaleAssociations(saleV2QueryRepository.findCounterSaleAssociations(saleId));
+        if (conversionSupport.isConverted(saleId)) {
+            header.setConvertedFromCounterSale(true);
+            header.setOriginalCounterSaleTotal(conversionSupport.originalTotal(saleId));
+            header.setReconciliationDifference((header.getPayment() == null ? java.math.BigDecimal.ZERO : header.getPayment().getAmount())
+                    .subtract("ANULADA".equals(header.getStatus()) ? java.math.BigDecimal.ZERO : header.getTotal()));
+        }
         return header;
     }
 }

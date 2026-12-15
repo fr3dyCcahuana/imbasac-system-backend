@@ -54,6 +54,37 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
     public CounterSaleSunatCombinationEmitResponse emit(Long anchorCounterSaleId,
                                                         CounterSaleSunatCombinationRequest request,
                                                         String username) {
+        Prepared prepared;
+        try {
+            prepared = prepare(anchorCounterSaleId, request, username, false);
+        } catch (RuntimeException failure) {
+            org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            throw failure;
+        }
+        var result = prepared.result();
+        Long generatedSaleId = prepared.saleId();
+        Long nextNumber = prepared.number();
+        Long comboId = prepared.comboId();
+        SaleV2SunatEmissionResponse emission = emitSaleV2ToSunatUseCase.emit(generatedSaleId);
+        if (emission == null) {
+            String reason = "SUNAT no devolvió una respuesta. Consulte la misma venta generada.";
+            updateSaleSunat(generatedSaleId, "ERROR_COMUNICACION", null, reason, null, null, null, null, LocalDateTime.now());
+            markComboStatus(comboId, "ERROR_COMUNICACION", reason);
+            return buildCombinationResponse(result, comboId, generatedSaleId, nextNumber, null, false, null);
+        }
+        if (!"ACEPTADO".equalsIgnoreCase(emission.getSunatStatus())) {
+            markComboStatus(comboId, normalizeComboStatus(emission.getSunatStatus()), emission.getSunatDescription());
+            return buildCombinationResponse(result, comboId, generatedSaleId, nextNumber, emission, false, null);
+        }
+        LocalDateTime emittedAt = emission.getEmittedAt() == null ? LocalDateTime.now() : emission.getEmittedAt();
+        associateCounterSales(result, generatedSaleId, result.getSeries(), nextNumber, emittedAt);
+        markComboAccepted(comboId, generatedSaleId, result.getDocType(), result.getSeries(), nextNumber, emittedAt);
+        return buildCombinationResponse(result, comboId, generatedSaleId, nextNumber, emission, true, emittedAt);
+    }
+
+    private record Prepared(CounterSaleSunatCombinationComposer.ComposedResult result, Long saleId, Long number, Long comboId) {}
+
+    private Prepared prepare(Long anchorCounterSaleId, CounterSaleSunatCombinationRequest request, String username, boolean converting) {
         CounterSaleSunatCombinationComposer.ComposedResult result = composer.compose(anchorCounterSaleId, request);
         if (!Boolean.TRUE.equals(result.getCanEmit())) {
             throw new InvalidCounterSaleException("La combinación de counter-sales no es emitible: " + result.getValidationMessages());
@@ -62,7 +93,7 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
         User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new InvalidCounterSaleException("Usuario inválido: " + username));
 
-        com.paulfernandosr.possystembackend.salev2.domain.model.LockedDocumentSeries lockedSeries = saleDocumentSeriesRepository.lockSeries("BOLETA", result.getSeries());
+        com.paulfernandosr.possystembackend.salev2.domain.model.LockedDocumentSeries lockedSeries = saleDocumentSeriesRepository.lockSeries(result.getDocType(), result.getSeries());
         if (lockedSeries == null || Boolean.FALSE.equals(lockedSeries.getEnabled())) {
             throw new InvalidCounterSaleException("Serie no disponible para BOLETA: " + result.getSeries());
         }
@@ -70,24 +101,24 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
 
         Long generatedSaleId = saleV2Repository.insertSale(
                 result.getAnchor().getStationId(),
-                result.getAnchor().getSaleSessionId(),
+                converting ? null : result.getAnchor().getSaleSessionId(),
                 user.getId(),
-                "BOLETA",
+                result.getDocType(),
                 result.getSeries(),
                 nextNumber,
                 result.getIssueDate(),
                 result.getAnchor().getCurrency(),
                 result.getAnchor().getExchangeRate(),
                 blankIfNull(result.getAnchor().getPriceList()).isEmpty() ? "A" : result.getAnchor().getPriceList(),
-                null,
-                "GEN",
-                "0",
-                "VENTA DIARIA",
-                "-",
-                null,
-                null,
-                null,
-                null,
+                result.getCustomerId(),
+                result.getCustomerDocType(),
+                result.getCustomerNumber(),
+                result.getCustomerName(),
+                result.getCustomerAddress(),
+                result.getUbigeo(),
+                result.getDepartment(),
+                result.getProvince(),
+                result.getDistrict(),
                 result.getAnchor().getTaxStatus(),
                 resolveTaxReason(result.getAnchor().getTaxStatus()),
                 result.getAnchor().getIgvRate(),
@@ -116,7 +147,7 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
                     "VENDIDO",
                     null,
                     Boolean.TRUE,
-                    Boolean.FALSE,
+                    converting ? Boolean.TRUE.equals(item.getAffectsStock()) : Boolean.FALSE,
                     Boolean.TRUE,
                     item.getUnitCostSnapshot(),
                     item.getTotalCostSnapshot(),
@@ -132,38 +163,47 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
                 result.getTotals().getTotal(),
                 BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP)
         );
-        salePaymentRepository.insert(generatedSaleId, result.getPaymentMethod(), result.getTotals().getTotal());
+        salePaymentRepository.insert(generatedSaleId, result.getPaymentMethod(), converting
+                ? result.getSelectedCounterSales().stream().map(row -> nz(row.getDetail().getTotal())).reduce(BigDecimal.ZERO, BigDecimal::add)
+                : result.getTotals().getTotal());
         saleDocumentSeriesRepository.incrementNextNumber(lockedSeries.getId());
 
         Long comboId = insertCombo(result, generatedSaleId, user);
         insertMembers(comboId, result);
         insertLines(comboId, result);
 
-        SaleV2SunatEmissionResponse emission = emitSaleV2ToSunatUseCase.emit(generatedSaleId);
-
-        if (emission == null) {
-            String reason = "SUNAT/PHP no devolvió respuesta para la venta diaria.";
-            updateSaleSunat(generatedSaleId, "ERROR_COMUNICACION", null, reason, null, null, null, null, LocalDateTime.now());
-            markComboStatus(comboId, "ERROR_COMUNICACION", reason);
-            return buildCombinationResponse(result, comboId, generatedSaleId, nextNumber, null, false, null);
+        if (converting) {
+            jdbcClient.sql("UPDATE counter_sale_sunat_combo SET conversion_key = ?, conversion_request = ? WHERE id = ?")
+                    .params(request.getConversionKey(), requestJson(request), comboId).update();
         }
+        return new Prepared(result, generatedSaleId, nextNumber, comboId);
+    }
 
-        if (!"ACEPTADO".equalsIgnoreCase(emission.getSunatStatus())) {
-            String comboStatus = normalizeComboStatus(emission.getSunatStatus());
+    public record ConversionResponse(Long saleId, String docType, String series, Long number, String sunatStatus) {}
 
-            markComboStatus(comboId, comboStatus, emission.getSunatDescription());
+    @Transactional
+    public ConversionResponse convert(Long anchorCounterSaleId, CounterSaleSunatCombinationRequest request, String username) {
+        if (request == null || request.getConversionKey() == null) throw new InvalidCounterSaleException("Falta la clave de conversión.");
+        Long owner = userRepository.findByUsername(username).orElseThrow(() -> new InvalidCounterSaleException("Usuario inválido.")).getId();
+        jdbcClient.sql("SELECT pg_advisory_xact_lock(?)").param(owner).query(rs -> { rs.next(); return true; });
+        String payload = anchorCounterSaleId + ":" + requestJson(request);
+        var existing = jdbcClient.sql("""
+                SELECT s.id, s.doc_type, s.series, s.number, s.sunat_status, c.conversion_request, c.anchor_counter_sale_id
+                  FROM counter_sale_sunat_combo c JOIN sale s ON s.id = c.generated_sale_id
+                 WHERE c.reserved_by = ? AND c.conversion_key = ?
+                """).params(owner, request.getConversionKey()).query((rs, n) -> {
+                    if (!(rs.getLong("anchor_counter_sale_id") + ":" + rs.getString("conversion_request")).equals(payload))
+                        throw new InvalidCounterSaleException("La clave de conversión ya corresponde a otro contenido.");
+                    return new ConversionResponse(rs.getLong("id"), rs.getString("doc_type"), rs.getString("series"), rs.getLong("number"), rs.getString("sunat_status"));
+                }).optional();
+        if (existing.isPresent()) return existing.get();
+        var created = prepare(anchorCounterSaleId, request, username, true);
+        return new ConversionResponse(created.saleId(), created.result().getDocType(), created.result().getSeries(), created.number(), "NO_ENVIADO");
+    }
 
-            return buildCombinationResponse(result, comboId, generatedSaleId, nextNumber, emission, false, null);
-        }
-
-        LocalDateTime emittedAt = emission.getEmittedAt() != null
-                ? emission.getEmittedAt()
-                : LocalDateTime.now();
-
-        associateCounterSales(result, generatedSaleId, result.getSeries(), nextNumber, emittedAt);
-        markComboAccepted(comboId, generatedSaleId, result.getSeries(), nextNumber, emittedAt);
-
-        return buildCombinationResponse(result, comboId, generatedSaleId, nextNumber, emission, true, emittedAt);
+    private String requestJson(CounterSaleSunatCombinationRequest request) {
+        try { return objectMapper.writeValueAsString(request); }
+        catch (Exception ex) { throw new InvalidCounterSaleException("No se pudo guardar la intención de conversión."); }
     }
 
     private CounterSaleSunatCombinationEmitResponse buildCombinationResponse(
@@ -190,15 +230,15 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
                 .comboId(comboId)
                 .generatedSaleId(generatedSaleId)
                 .customerMode(result.getCustomerMode())
-                .docType("BOLETA")
+                .docType(result.getDocType())
                 .series(result.getSeries())
                 .number(number)
                 .issueDate(result.getIssueDate())
                 .customer(CounterSaleSunatCombinationCustomerResponse.builder()
-                        .name("VENTA DIARIA")
-                        .docTypeCode("0")
-                        .docNumber("0")
-                        .address("-")
+                        .name(result.getCustomerName())
+                        .docTypeCode(CounterSaleSunatCombinationComposer.customerDocumentCode(result))
+                        .docNumber(result.getCustomerNumber())
+                        .address(result.getCustomerAddress())
                         .build())
                 .currency(result.getAnchor().getCurrency())
                 .taxStatus(result.getAnchor().getTaxStatus())
@@ -208,13 +248,13 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
                 .composedDiscountTotal(BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP))
                 .composedIgvAmount(result.getTotals().getIgv())
                 .composedTotal(result.getTotals().getTotal())
-                .totalLimit(CounterSaleSunatCombinationComposer.TOTAL_LIMIT)
-                .remainingLimit(CounterSaleSunatCombinationComposer.TOTAL_LIMIT.subtract(result.getTotals().getTotal()).setScale(4, RoundingMode.HALF_UP))
+                .totalLimit("VENTA_DIARIA".equals(result.getCustomerMode()) ? CounterSaleSunatCombinationComposer.TOTAL_LIMIT : null)
+                .remainingLimit("VENTA_DIARIA".equals(result.getCustomerMode()) ? CounterSaleSunatCombinationComposer.TOTAL_LIMIT.subtract(result.getTotals().getTotal()).setScale(4, RoundingMode.HALF_UP) : null)
                 .withinLimit(result.getWithinLimit())
                 .associatedAt(associatedAt)
                 .emission(CounterSaleSunatEmissionInfoResponse.builder()
                         .saleId(generatedSaleId)
-                        .docType("BOLETA")
+                        .docType(result.getDocType())
                         .series(result.getSeries())
                         .number(number)
                         .sunatStatus(sunatStatus)
@@ -242,13 +282,13 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
                         .total(nz(row.getDetail().getTotal()).setScale(4, RoundingMode.HALF_UP))
                         .associatedToSunat(accepted)
                         .associatedSaleId(accepted ? generatedSaleId : null)
-                        .associatedDocType(accepted ? "BOLETA" : null)
+                        .associatedDocType(accepted ? result.getDocType() : null)
                         .associatedSeries(accepted ? result.getSeries() : null)
                         .associatedNumber(accepted ? number : null)
                         .associatedAt(associatedAt)
                         .linkedToSale(true)
                         .linkedSaleId(generatedSaleId)
-                        .linkedDocType("BOLETA")
+                        .linkedDocType(result.getDocType())
                         .linkedSeries(result.getSeries())
                         .linkedNumber(number)
                         .linkedSunatStatus(sunatStatus)
@@ -290,6 +330,10 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
         }
 
         String placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
+        // Take the lock before the availability query so a waiter sees the committed
+        // reservation in a fresh READ COMMITTED snapshot.
+        jdbcClient.sql("SELECT id FROM counter_sale WHERE id IN (" + placeholders + ") ORDER BY id FOR UPDATE")
+                .params(ids.toArray()).query(Long.class).list();
 
         String sql = """
             SELECT id,
@@ -300,7 +344,7 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
                          FROM sale_counter_sale_sunat_link l
                         WHERE l.counter_sale_id = counter_sale.id
                           AND l.sale_id IS NOT NULL
-                          AND l.reservation_status = 'ACEPTADO'
+                          AND l.reservation_status IN ('PENDING', 'ERROR', 'ERROR_COMUNICACION', 'RECHAZADO', 'ACEPTADO')
                    ) AS has_accepted_sale_link,
                    EXISTS (
                        SELECT 1
@@ -308,10 +352,11 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
                          JOIN counter_sale_sunat_combo c ON c.id = m.combo_id
                         WHERE m.counter_sale_id = counter_sale.id
                           AND c.generated_sale_id IS NOT NULL
-                          AND c.combo_status = 'ACEPTADO'
+                          AND c.combo_status IN ('PENDING', 'ERROR', 'ERROR_COMUNICACION', 'RECHAZADO', 'ACEPTADO')
                    ) AS has_accepted_direct_combo
               FROM counter_sale
              WHERE id IN (%s)
+             ORDER BY id
              FOR UPDATE
             """.formatted(placeholders);
 
@@ -345,7 +390,7 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
 
             if (row.hasAcceptedSaleLink() || row.hasAcceptedDirectCombo()) {
                 throw new InvalidCounterSaleException(
-                        "La venta de ventanilla ya fue aceptada por SUNAT. counterSaleId=" + row.id()
+                        "La venta de ventanilla ya está vinculada a una venta. Continúe desde Ventas. counterSaleId=" + row.id()
                 );
             }
         }
@@ -371,17 +416,17 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
                   customer_mode, customer_id, customer_doc_type, customer_doc_number, customer_name, customer_address,
                   combo_status, notes,
                   reserved_by, reserved_by_username
-                ) VALUES (?, ?, 'BOLETA', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)
                 RETURNING id
                 """;
         return jdbcClient.sql(sql)
                 .params(
-                        result.getAnchor().getCounterSaleId(), saleId,
+                        result.getAnchor().getCounterSaleId(), saleId, result.getDocType(),
                         result.getSeries(), result.getIssueDate(),
                         result.getAnchor().getCurrency(), result.getAnchor().getTaxStatus(), (result.getAnchor().getIgvRate() == null ? new BigDecimal("18.00") : result.getAnchor().getIgvRate()), Boolean.TRUE.equals(result.getAnchor().getIgvIncluded()),
                         result.getTotals().getSubtotal(), BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP), result.getTotals().getIgv(), result.getTotals().getTotal(),
                         result.getPaymentMethod(),
-                        result.getCustomerMode(), null, "0", "0", "VENTA DIARIA", "-",
+                        result.getCustomerMode(), result.getCustomerId(), CounterSaleSunatCombinationComposer.customerDocumentCode(result), result.getCustomerNumber(), result.getCustomerName(), result.getCustomerAddress(),
                         result.getNotes(),
                         user.getId(), user.getUsername()
                 )
@@ -397,6 +442,10 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
                 """;
         int position = 1;
         for (CounterSaleSunatCombinationComposer.SelectedCounterSale row : result.getSelectedCounterSales()) {
+            jdbcClient.sql("""
+                    INSERT INTO counter_sale_derivation_reservation(counter_sale_id, sale_id)
+                    SELECT ?, generated_sale_id FROM counter_sale_sunat_combo WHERE id = ?
+                    """).params(row.getCounterSaleId(), comboId).update();
             jdbcClient.sql(sql)
                     .params(comboId, position++, row.getDetail().getCounterSaleId(), nz(row.getDetail().getTotal()), nz(row.getDetail().getDiscountTotal()))
                     .update();
@@ -441,7 +490,7 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
                 UPDATE counter_sale
                    SET associated_to_sunat = TRUE,
                        associated_sale_id = ?,
-                       associated_doc_type = 'BOLETA',
+                       associated_doc_type = ?,
                        associated_series = ?,
                        associated_number = ?,
                        associated_at = ?,
@@ -450,24 +499,24 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
                 """;
         for (CounterSaleSunatCombinationComposer.SelectedCounterSale row : result.getSelectedCounterSales()) {
             jdbcClient.sql(sql)
-                    .params(saleId, series, number, associatedAt, row.getDetail().getCounterSaleId())
+                    .params(saleId, result.getDocType(), series, number, associatedAt, row.getDetail().getCounterSaleId())
                     .update();
         }
     }
 
-    private void markComboAccepted(Long comboId, Long saleId, String series, Long number, LocalDateTime associatedAt) {
+    private void markComboAccepted(Long comboId, Long saleId, String docType, String series, Long number, LocalDateTime associatedAt) {
         String sql = """
                 UPDATE counter_sale_sunat_combo
                    SET combo_status = 'ACEPTADO',
                        generated_sale_id = ?,
-                       emitted_doc_type = 'BOLETA',
+                       emitted_doc_type = ?,
                        emitted_series = ?,
                        emitted_number = ?,
                        associated_at = ?,
                        updated_at = NOW()
                  WHERE id = ?
                 """;
-        jdbcClient.sql(sql).params(saleId, series, number, associatedAt, comboId).update();
+        jdbcClient.sql(sql).params(saleId, docType, series, number, associatedAt, comboId).update();
     }
 
     private void markComboStatus(Long comboId, String status, String message) {
@@ -531,7 +580,7 @@ public class EmitCounterSaleSunatCombinationService implements EmitCounterSaleSu
                         .fullName("VENTA DIARIA")
                         .documentNumber("0")
                         .entityTypeCode("0")
-                        .address("-")
+                        .address(result.getCustomerAddress())
                         .build())
                 .sale(DocumentRequest.Sale.builder()
                         .serial(result.getSeries())

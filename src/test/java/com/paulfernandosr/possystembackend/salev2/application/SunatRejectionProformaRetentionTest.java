@@ -40,7 +40,7 @@ class SunatRejectionProformaRetentionTest {
         doAnswer(c -> {returned.add(100L); return null;}).when(movements).createInReturn(any(),any(),any(),any(),any(),any(),any());
         when(stock.increaseOnHand(10L,new BigDecimal("2"))).thenReturn(StockMovementBalance.builder()
             .quantityOnHand(BigDecimal.TEN).averageCost(BigDecimal.ONE).build());
-        var service=new SunatDefinitiveRejectionReleaseService(jdbc,sales,stock,movements,serials,proformas);
+        var service=new SunatDefinitiveRejectionReleaseService(jdbc,sales,stock,movements,serials,proformas,mock(CounterSaleConversionSupport.class));
         service.release(7042L,"3283"); service.release(7042L,"3283");
         verify(stock,times(1)).increaseOnHand(10L,new BigDecimal("2"));
         verify(movements,times(1)).createInReturn(any(),any(),any(),any(),any(),any(),any());

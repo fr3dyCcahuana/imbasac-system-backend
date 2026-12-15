@@ -29,6 +29,7 @@ public class CounterSaleRestController {
     private final VoidCounterSaleUseCase voidCounterSaleUseCase;
     private final ValidateCounterSaleSunatCombinationUseCase validateCounterSaleSunatCombinationUseCase;
     private final EmitCounterSaleSunatCombinationUseCase emitCounterSaleSunatCombinationUseCase;
+    private final com.paulfernandosr.possystembackend.countersale.application.EmitCounterSaleSunatCombinationService combinationService;
 
     @PostMapping
     public ResponseEntity<SuccessResponse<CounterSaleDocumentResponse>> create(@RequestBody CounterSaleCreateRequest request,
@@ -92,4 +93,9 @@ public class CounterSaleRestController {
         ));
     }
 
+    @PostMapping("/{counterSaleId}/sunat-combination/convert")
+    public ResponseEntity<SuccessResponse<com.paulfernandosr.possystembackend.countersale.application.EmitCounterSaleSunatCombinationService.ConversionResponse>> convert(
+            @PathVariable Long counterSaleId, @RequestBody CounterSaleSunatCombinationRequest request, Principal principal) {
+        return ResponseEntity.ok(SuccessResponse.ok(combinationService.convert(counterSaleId, request, principal.getName())));
+    }
 }

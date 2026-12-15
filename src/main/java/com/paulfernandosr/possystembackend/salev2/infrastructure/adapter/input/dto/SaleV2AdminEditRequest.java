@@ -14,6 +14,7 @@ import java.util.List;
 @AllArgsConstructor
 @Builder
 public class SaleV2AdminEditRequest {
+    private java.time.LocalDateTime expectedUpdatedAt;
 
     private LocalDate issueDate;
 

@@ -34,6 +34,7 @@ public class VoidSaleV2Service implements VoidSaleV2UseCase {
     private final UserRepository userRepository;
     private final SaleSessionControlRepository saleSessionControlRepository;
     private final ProformaItemRepository proformaItemRepository;
+    private final CounterSaleConversionSupport conversionSupport;
 
     @Override
     @Transactional
@@ -52,6 +53,8 @@ public class VoidSaleV2Service implements VoidSaleV2UseCase {
         }
 
         // 1) Items
+        boolean converted = conversionSupport.isConverted(saleId);
+        if (converted) conversionSupport.assertEditable(saleId, null, false);
         List<SaleV2Repository.SaleItemForVoid> items = saleRepository.findItemsBySaleId(saleId);
 
         // 2) Reversa de seriales: DEVUELTO + unlink sale_item_id
@@ -90,6 +93,10 @@ public class VoidSaleV2Service implements VoidSaleV2UseCase {
         }
 
         reverseInternalProformaStockIfNeeded(sale);
+        if (converted) {
+            saleRepository.markAsVoided(saleId, "ANULADA: " + (reason == null ? "" : reason));
+            return VoidSaleV2Response.builder().saleId(saleId).status("ANULADA").build();
+        }
 
         // 4) Reversa de cobro/credito
         if ("CONTADO".equalsIgnoreCase(sale.getPaymentType())) {

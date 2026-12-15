@@ -15,6 +15,9 @@ import java.util.List;
 public class SaleV2DetailResponse {
 
     private Long saleId;
+    private Boolean convertedFromCounterSale;
+    private BigDecimal originalCounterSaleTotal;
+    private BigDecimal reconciliationDifference;
 
     private Long stationId;
     private Long saleSessionId;

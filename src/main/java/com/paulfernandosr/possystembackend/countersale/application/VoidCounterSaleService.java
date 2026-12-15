@@ -27,6 +27,7 @@ public class VoidCounterSaleService implements VoidCounterSaleUseCase {
     private final SaleSessionAccumulatorRepository saleSessionAccumulatorRepository;
     private final UserRepository userRepository;
     private final SaleSessionControlRepository saleSessionControlRepository;
+    private final com.paulfernandosr.possystembackend.salev2.application.CounterSaleConversionSupport conversionSupport;
 
     @Override
     @Transactional
@@ -42,6 +43,7 @@ public class VoidCounterSaleService implements VoidCounterSaleUseCase {
         if (!"EMITIDA".equalsIgnoreCase(sale.getStatus())) {
             throw new InvalidCounterSaleException("Solo se puede anular una operación EMITIDA. Estado actual: " + sale.getStatus());
         }
+        conversionSupport.assertCounterSaleAvailable(counterSaleId);
         if (Boolean.TRUE.equals(sale.getAssociatedToSunat())) {
             String linkedDoc = buildLinkedDocumentLabel(sale);
             throw new InvalidCounterSaleException("No se puede anular la operación de ventanilla porque ya fue asociada a un comprobante SUNAT" + linkedDoc + ".");

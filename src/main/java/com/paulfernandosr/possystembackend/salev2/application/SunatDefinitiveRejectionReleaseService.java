@@ -27,12 +27,14 @@ public class SunatDefinitiveRejectionReleaseService {
     private final ProductStockMovementRepository productStockMovementRepository;
     private final ProductSerialUnitRepository productSerialUnitRepository;
     private final ProformaItemRepository proformaItemRepository;
+    private final CounterSaleConversionSupport conversionSupport;
 
     @Transactional
     public void release(Long saleId, String reason) {
         if (saleId == null) {
             return;
         }
+        if (conversionSupport.isConverted(saleId)) return;
 
         if (hasCompositionRollbackManagedElsewhere(saleId)) {
             return;

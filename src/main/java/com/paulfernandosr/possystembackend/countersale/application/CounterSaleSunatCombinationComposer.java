@@ -21,6 +21,17 @@ class CounterSaleSunatCombinationComposer {
 
     private final GetCounterSaleUseCase getCounterSaleUseCase;
     private final DocumentSeriesPolicy documentSeriesPolicy;
+    private final com.paulfernandosr.possystembackend.customer.domain.port.output.CustomerRepository customerRepository;
+
+    static String customerDocumentCode(ComposedResult result) {
+        return switch (result.getCustomerDocType()) {
+            case "DNI" -> "1";
+            case "CE" -> "4";
+            case "RUC" -> "6";
+            case "PASSPORT" -> "7";
+            default -> "0";
+        };
+    }
 
     ComposedResult compose(Long anchorCounterSaleId, CounterSaleSunatCombinationRequest request) {
         if (anchorCounterSaleId == null) {
@@ -31,9 +42,21 @@ class CounterSaleSunatCombinationComposer {
                 : request;
 
         String customerMode = normalizeCustomerMode(safeRequest.getCustomerMode());
-        if (!CUSTOMER_MODE_VENTA_DIARIA.equals(customerMode)) {
-            throw new InvalidCounterSaleException("Solo se soporta customerMode=VENTA_DIARIA en este flujo.");
+        if (!Set.of(CUSTOMER_MODE_VENTA_DIARIA, "CLIENTE").contains(customerMode)) {
+            throw new InvalidCounterSaleException("Seleccione Venta diaria o un cliente registrado.");
         }
+        String docType = safeRequest.getDocType() == null ? "BOLETA" : safeRequest.getDocType().trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("BOLETA", "FACTURA").contains(docType)) throw new InvalidCounterSaleException("Seleccione BOLETA o FACTURA.");
+        if ("CLIENTE".equals(customerMode) && safeRequest.getCustomerId() == null) throw new InvalidCounterSaleException("Seleccione un cliente.");
+        var customer = "CLIENTE".equals(customerMode) ? customerRepository.findById(safeRequest.getCustomerId())
+                .orElseThrow(() -> new InvalidCounterSaleException("Seleccione un cliente registrado.")) : null;
+        if (customer != null && !customer.isEnabled()) throw new InvalidCounterSaleException("El cliente está deshabilitado.");
+        if ("FACTURA".equals(docType) && (customer == null || customer.getDocumentType() != com.paulfernandosr.possystembackend.customer.domain.DocumentType.RUC
+                || !customer.getDocumentNumber().matches("[0-9]{11}"))) throw new InvalidCounterSaleException("FACTURA requiere cliente con RUC.");
+        var address = customer == null || customer.getAddresses() == null ? null : customer.getAddresses().stream()
+                .filter(a -> a.isEnabled() && (safeRequest.getCustomerAddressId() == null ? a.isFiscal() : Objects.equals(a.getId(), safeRequest.getCustomerAddressId())))
+                .findFirst().orElse(null);
+        if (safeRequest.getCustomerAddressId() != null && address == null) throw new InvalidCounterSaleException("La dirección no pertenece al cliente.");
 
         List<Long> ids = new ArrayList<>();
         ids.add(anchorCounterSaleId);
@@ -93,7 +116,7 @@ class CounterSaleSunatCombinationComposer {
         }
 
         Totals totals = computeTotals(selectedLines, isGravada(anchor), Boolean.TRUE.equals(anchor.getIgvIncluded()), nz(anchor.getIgvRate(), new BigDecimal("18.00")));
-        boolean withinLimit = totals.total.compareTo(TOTAL_LIMIT) <= 0;
+        boolean withinLimit = customer != null || totals.total.compareTo(TOTAL_LIMIT) <= 0;
         if (!withinLimit) {
             validationMessages.add("El monto total del comprobante no puede superar 700 soles.");
         }
@@ -103,7 +126,17 @@ class CounterSaleSunatCombinationComposer {
         return ComposedResult.builder()
                 .anchor(anchor)
                 .customerMode(customerMode)
-                .series(resolveDocumentSeries(safeRequest.getSeries()))
+                .docType(docType)
+                .customerId(customer == null ? null : customer.getId())
+                .customerDocType(customer == null ? "GEN" : customer.getDocumentType().name())
+                .customerNumber(customer == null ? "0" : customer.getDocumentNumber())
+                .customerName(customer == null ? "VENTA DIARIA" : customer.getLegalName())
+                .customerAddress(address == null ? (customer == null ? "-" : customer.getAddress()) : address.getAddress())
+                .ubigeo(address == null ? null : address.getUbigeo())
+                .department(address == null ? null : address.getDepartment())
+                .province(address == null ? null : address.getProvince())
+                .district(address == null ? null : address.getDistrict())
+                .series(documentSeriesPolicy.resolveOrDefault(docType, safeRequest.getSeries(), InvalidCounterSaleException::new))
                 .issueDate(safeRequest.getIssueDate() != null ? safeRequest.getIssueDate() : LocalDate.now())
                 .paymentMethod(normalizePaymentMethod(safeRequest.getPaymentMethod()))
                 .notes(trimToNull(safeRequest.getNotes()))
@@ -120,14 +153,14 @@ class CounterSaleSunatCombinationComposer {
         return CounterSaleSunatCombinationValidationResponse.builder()
                 .anchorCounterSaleId(result.getAnchor().getCounterSaleId())
                 .customerMode(result.getCustomerMode())
-                .docType("BOLETA")
+                .docType(result.getDocType())
                 .series(result.getSeries())
                 .issueDate(result.getIssueDate())
                 .customer(CounterSaleSunatCombinationCustomerResponse.builder()
-                        .name("VENTA DIARIA")
-                        .docTypeCode("0")
-                        .docNumber("0")
-                        .address("-")
+                        .name(result.getCustomerName())
+                        .docTypeCode(customerDocumentCode(result))
+                        .docNumber(result.getCustomerNumber())
+                        .address(result.getCustomerAddress())
                         .build())
                 .currency(result.getAnchor().getCurrency())
                 .taxStatus(result.getAnchor().getTaxStatus())
@@ -137,8 +170,8 @@ class CounterSaleSunatCombinationComposer {
                 .composedDiscountTotal(BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP))
                 .composedIgvAmount(result.getTotals().igv)
                 .composedTotal(result.getTotals().total)
-                .totalLimit(TOTAL_LIMIT)
-                .remainingLimit(TOTAL_LIMIT.subtract(result.getTotals().total).setScale(4, RoundingMode.HALF_UP))
+                .totalLimit(CUSTOMER_MODE_VENTA_DIARIA.equals(result.getCustomerMode()) ? TOTAL_LIMIT : null)
+                .remainingLimit(CUSTOMER_MODE_VENTA_DIARIA.equals(result.getCustomerMode()) ? TOTAL_LIMIT.subtract(result.getTotals().total).setScale(4, RoundingMode.HALF_UP) : null)
                 .withinLimit(result.getWithinLimit())
                 .canEmit(result.getCanEmit())
                 .validationMessages(result.getValidationMessages())
@@ -317,6 +350,16 @@ class CounterSaleSunatCombinationComposer {
     @Builder
     static class ComposedResult {
         private CounterSaleDetailResponse anchor;
+        private String docType;
+        private Long customerId;
+        private String customerDocType;
+        private String customerNumber;
+        private String customerName;
+        private String customerAddress;
+        private String ubigeo;
+        private String department;
+        private String province;
+        private String district;
         private String customerMode;
         private String series;
         private LocalDate issueDate;

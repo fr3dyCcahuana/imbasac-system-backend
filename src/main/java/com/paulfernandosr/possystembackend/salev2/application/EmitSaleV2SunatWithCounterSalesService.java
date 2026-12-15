@@ -44,6 +44,7 @@ public class EmitSaleV2SunatWithCounterSalesService implements EmitSaleV2SunatWi
                 .orElseThrow(() -> new InvalidSaleV2Exception("Usuario inválido: " + username));
 
         SaleV2DetailResponse originalSale = getSaleV2UseCase.getById(saleId);
+        if (Boolean.TRUE.equals(originalSale.getConvertedFromCounterSale())) throw new InvalidSaleV2Exception("Edite la venta convertida antes de emitir.");
         List<CounterSaleDetailResponse> counterSales = loadCounterSales(request);
 
         SaleV2CounterSaleCompositionCalculator.CompositionPlan plan = calculator.buildPlan(originalSale, counterSales, request, true);

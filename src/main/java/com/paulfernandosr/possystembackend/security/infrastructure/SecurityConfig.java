@@ -57,6 +57,8 @@ public class SecurityConfig {
                         .requestMatchers("/reports/products/slow-moving", "/reports/products/slow-moving/**")
                         .hasAuthority("MANAGE_DASHBOARD")
                         .requestMatchers("/auth/**").permitAll()
+                        .requestMatchers(org.springframework.http.HttpMethod.POST, "/counter-sales/*/sunat-combination/convert")
+                        .access(new WebExpressionAuthorizationManager("hasAuthority('MANAGE_COUNTER_SALES_LIST') and hasAuthority('MANAGE_SALES_LIST')"))
                         .requestMatchers("/landing/**").permitAll()
                         .requestMatchers("/images/**").permitAll()
                         .requestMatchers("/files/manual-pdfs/**").permitAll()
