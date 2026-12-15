@@ -1031,6 +1031,40 @@ public class PostgresPurchaseRepository implements PurchaseRepository {
     }
 
     @Override
+    public void lockStockForEdit(List<Long> orderedProductIds) {
+        jdbcClient.sql("""
+                SELECT product_id FROM product_stock
+                 WHERE product_id IN (:productIds)
+                 ORDER BY product_id
+                 FOR UPDATE
+                """)
+                .param("productIds", orderedProductIds)
+                .query(Long.class)
+                .list();
+    }
+
+    @Override
+    public PurchaseEditStock findStockForEdit(Long productId) {
+        // Read after taking the same stock row lock used by sales and reservations.
+        return jdbcClient.sql("""
+                SELECT COALESCE((SELECT quantity_on_hand FROM product_stock WHERE product_id = :id), 0) AS on_hand,
+                       (SELECT COALESCE(SUM(quantity), 0) FROM product_stock_reservation
+                         WHERE product_id = :id AND status = 'ACTIVE' AND reserved_date = CURRENT_DATE) AS reserved
+                """)
+                .param("id", productId)
+                .query((rs, rowNum) -> new PurchaseEditStock(rs.getBigDecimal("on_hand"), rs.getBigDecimal("reserved")))
+                .single();
+    }
+
+    @Override
+    public int getNextItemLineNumber(Long purchaseId) {
+        return jdbcClient.sql("SELECT COALESCE(MAX(line_number), 0) + 1 FROM purchase_item WHERE purchase_id = ?")
+                .param(purchaseId)
+                .query(Integer.class)
+                .single();
+    }
+
+    @Override
     public int getNextEditNumber(Long purchaseId) {
         String sql = "SELECT COALESCE(edit_count, 0) + 1 FROM purchase WHERE id = ?";
         return jdbcClient.sql(sql)

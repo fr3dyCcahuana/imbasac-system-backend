@@ -1,5 +1,6 @@
 package com.paulfernandosr.possystembackend.purchase.domain;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.*;
 
 import java.math.BigDecimal;
@@ -77,6 +78,8 @@ public class Purchase {
     private String editReason;
     private String editStatus;
     private Integer editCount;
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+    private Integer expectedEditCount;
     private LocalDateTime lastEditedAt;
     private String lastEditedBy;
     private String lastEditReason;

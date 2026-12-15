@@ -47,6 +47,10 @@ public interface PurchaseRepository {
 
     BigDecimal findStockOnHand(Long productId);
 
+    void lockStockForEdit(List<Long> orderedProductIds);
+    PurchaseEditStock findStockForEdit(Long productId);
+    int getNextItemLineNumber(Long purchaseId);
+
     SerialRecoveryState lockSerialRecoveryState(Long purchaseItemId, Long productId);
 
     void recordSerialRecoveryEdit(Long purchaseId, String username, String reason);
@@ -59,4 +63,10 @@ public interface PurchaseRepository {
                            String editedBy,
                            String beforeSnapshotJson,
                            String afterSnapshotJson);
+
+    record PurchaseEditStock(BigDecimal onHand, BigDecimal reserved) {
+        public BigDecimal available() {
+            return onHand.subtract(reserved).max(BigDecimal.ZERO);
+        }
+    }
 }

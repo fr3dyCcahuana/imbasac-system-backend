@@ -62,6 +62,7 @@ public class RegisterPurchaseWithStockService implements CreatePurchaseUseCase {
 
         ValidationContext ctx = new ValidationContext();
         validateItemsAndSerialRules(purchase, ctx);
+        validateNoDuplicatesInsideRequest(ctx);
 
         // 1) Validar contra base de datos antes de insertar (evita 500 por índices UNIQUE)
         List<SerialIdentifierConflict> conflicts = productSerialUnitRepository.findExistingIdentifiers(
@@ -133,6 +134,17 @@ public class RegisterPurchaseWithStockService implements CreatePurchaseUseCase {
                                 .build()));
             }
 
+            if (item.getQuantity() == null || item.getQuantity().signum() <= 0) {
+                throw new PurchaseApiException(422, "INVALID_QUANTITY", "La cantidad debe ser mayor que cero.",
+                        List.of(PurchaseFieldError.builder().path(path(i, "quantity"))
+                                .message("Ingresa una cantidad mayor que cero.").value(item.getQuantity()).build()));
+            }
+            if (item.getUnitCost() == null || item.getUnitCost().signum() < 0) {
+                throw new PurchaseApiException(422, "INVALID_UNIT_COST", "El costo unitario debe ser igual o mayor que cero.",
+                        List.of(PurchaseFieldError.builder().path(path(i, "unitCost"))
+                                .message("Ingresa un costo igual o mayor que cero.").value(item.getUnitCost()).build()));
+            }
+
             int finalI = i;
             ProductFlags flags = productFlagsRepository.findById(item.getProductId())
                     .orElseThrow(() -> new PurchaseApiException(
@@ -182,14 +194,6 @@ public class RegisterPurchaseWithStockService implements CreatePurchaseUseCase {
             }
 
             // Serializables: quantity debe ser entero (n unidades físicas)
-            if (item.getQuantity() == null || item.getQuantity().compareTo(BigDecimal.ZERO) <= 0) {
-                throw new PurchaseApiException(422, "INVALID_QUANTITY", "quantity inválido.",
-                        List.of(PurchaseFieldError.builder()
-                                .path(path(i, "quantity"))
-                                .message("quantity debe ser > 0")
-                                .value(item.getQuantity())
-                                .build()));
-            }
             if (!isWholeNumber(item.getQuantity())) {
                 throw new PurchaseApiException(422, "SERIAL_QUANTITY_MUST_BE_INTEGER",
                         "Cuando el producto se controla por serie/VIN, quantity debe ser un entero.",
@@ -225,7 +229,6 @@ public class RegisterPurchaseWithStockService implements CreatePurchaseUseCase {
             }
 
             normalizeAndValidateSerialUnits(item, i, category, ctx);
-            validateNoDuplicatesInsideRequest(item, i, ctx);
         }
     }
 
@@ -325,73 +328,26 @@ public class RegisterPurchaseWithStockService implements CreatePurchaseUseCase {
         }
     }
 
-    private void validateNoDuplicatesInsideRequest(PurchaseItem item, int itemIndex, ValidationContext ctx) {
-
-        Map<String, Integer> engineCount = new HashMap<>();
-        Map<String, Integer> vinCount = new HashMap<>();
-        Map<String, Integer> chassisCount = new HashMap<>();
-
-        for (int j = 0; j < item.getSerialUnits().size(); j++) {
-            PurchaseSerialUnit u = item.getSerialUnits().get(j);
-            if (u == null) continue;
-
-            if (notBlank(u.getEngineNumber())) {
-                engineCount.merge(u.getEngineNumber(), 1, Integer::sum);
-            }
-            if (notBlank(u.getVin())) {
-                vinCount.merge(u.getVin(), 1, Integer::sum);
-            }
-            if (notBlank(u.getChassisNumber())) {
-                chassisCount.merge(u.getChassisNumber(), 1, Integer::sum);
-            }
-        }
-
+    private void validateNoDuplicatesInsideRequest(ValidationContext ctx) {
         List<PurchaseFieldError> errors = new ArrayList<>();
-
-        engineCount.forEach((k, v) -> {
-            if (v > 1) {
-                List<String> paths = ctx.enginePaths.getOrDefault(k, List.of(path(itemIndex, "serialUnits.engineNumber")));
-                for (String p : paths) {
-                    errors.add(PurchaseFieldError.builder()
-                            .path(p)
-                            .message("engineNumber duplicado en el request")
-                            .value(k)
-                            .build());
-                }
-            }
-        });
-
-        vinCount.forEach((k, v) -> {
-            if (v > 1) {
-                List<String> paths = ctx.vinPaths.getOrDefault(k, List.of(path(itemIndex, "serialUnits.vin")));
-                for (String p : paths) {
-                    errors.add(PurchaseFieldError.builder()
-                            .path(p)
-                            .message("vin duplicado en el request")
-                            .value(k)
-                            .build());
-                }
-            }
-        });
-
-        chassisCount.forEach((k, v) -> {
-            if (v > 1) {
-                List<String> paths = ctx.chassisPaths.getOrDefault(k, List.of(path(itemIndex, "serialUnits.chassisNumber")));
-                for (String p : paths) {
-                    errors.add(PurchaseFieldError.builder()
-                            .path(p)
-                            .message("chassisNumber duplicado en el request")
-                            .value(k)
-                            .build());
-                }
-            }
-        });
-
+        addDuplicateFields(ctx.enginePaths, "El número de motor se repite en esta compra.", errors);
+        addDuplicateFields(ctx.vinPaths, "El VIN se repite en esta compra.", errors);
+        addDuplicateFields(ctx.chassisPaths, "El chasis se repite en esta compra.", errors);
         if (!errors.isEmpty()) {
             throw new PurchaseApiException(422, "DUPLICATE_SERIAL_IDENTIFIERS",
-                    "Existen identificadores duplicados dentro del request.",
-                    errors);
+                    "Hay identificadores repetidos entre las unidades de la compra.", errors);
         }
+    }
+
+    private void addDuplicateFields(Map<String, List<String>> locations, String message,
+                                    List<PurchaseFieldError> errors) {
+        locations.forEach((value, paths) -> {
+            if (paths.size() > 1) {
+                for (String path : paths) {
+                    errors.add(PurchaseFieldError.builder().path(path).message(message).value(value).build());
+                }
+            }
+        });
     }
 
     private PurchaseApiException buildDbConflictException(List<SerialIdentifierConflict> conflicts, ValidationContext ctx) {

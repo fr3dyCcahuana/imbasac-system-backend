@@ -91,4 +91,21 @@ class PurchaseSerialPersistenceTest {
         assertThatThrownBy(()->create.createPurchase(input,"operador")).isInstanceOf(PurchaseApiException.class);
         verify(purchases,never()).create(any(),anyString());verifyNoInteractions(stock);
     }
+
+    @Test void duplicateIdentifiersAcrossTwoLinesPointToBothUnitsBeforeAnyWrite() {
+        PurchaseItem first = PurchaseItem.builder().productId(10L).quantity(BigDecimal.ONE)
+                .unitCost(BigDecimal.TEN).serialUnits(List.of(unit(1))).build();
+        PurchaseItem second = PurchaseItem.builder().productId(10L).quantity(BigDecimal.ONE)
+                .unitCost(BigDecimal.TEN).serialUnits(List.of(unit(1))).build();
+        Purchase input = Purchase.builder().items(List.of(first, second)).build();
+
+        assertThatThrownBy(() -> create.createPurchase(input, "operador"))
+                .isInstanceOfSatisfying(PurchaseApiException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("DUPLICATE_SERIAL_IDENTIFIERS");
+                    assertThat(error.getErrors()).extracting(e -> e.getPath()).contains(
+                            "items[0].serialUnits[0].vin", "items[1].serialUnits[0].vin");
+                });
+        verify(purchases, never()).create(any(), anyString());
+        verifyNoInteractions(stock);
+    }
 }

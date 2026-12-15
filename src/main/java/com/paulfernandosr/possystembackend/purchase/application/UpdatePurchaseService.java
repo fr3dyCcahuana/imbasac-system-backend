@@ -104,9 +104,14 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
 
     private static Set<List<Object>> serialIdentitySet(List<PurchaseSerialUnit> units) {
         Set<List<Object>> identities=new HashSet<>();
-        for(PurchaseSerialUnit u:units) identities.add(Arrays.asList(normalizeVehicleIdentifier(u.getVin()),normalizeVehicleIdentifier(u.getChassisNumber()),
-                normalizeVehicleIdentifier(u.getEngineNumber()),normalizeVehicleText(u.getColor()),u.getYearMake(),normalizeVehicleIdentifier(u.getDuaNumber()),u.getDuaItem()));
+        for (PurchaseSerialUnit unit : units) identities.add(serialIdentity(unit));
         return identities;
+    }
+
+    private static List<Object> serialIdentity(PurchaseSerialUnit unit) {
+        return Arrays.asList(normalizeVehicleIdentifier(unit.getVin()), normalizeVehicleIdentifier(unit.getChassisNumber()),
+                normalizeVehicleIdentifier(unit.getEngineNumber()), normalizeVehicleText(unit.getColor()),
+                unit.getYearMake(), normalizeVehicleIdentifier(unit.getDuaNumber()), unit.getDuaItem());
     }
 
     @Override
@@ -138,6 +143,11 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
         if ("ANULADA".equalsIgnoreCase(before.getStatus())) {
             throw new PurchaseApiException(422, "PURCHASE_ALREADY_CANCELLED", "No se puede editar una compra anulada.");
         }
+        int currentEditCount = before.getEditCount() == null ? 0 : before.getEditCount();
+        if (request.getExpectedEditCount() != null && request.getExpectedEditCount() != currentEditCount) {
+            throw new PurchaseApiException(409, "PURCHASE_EDIT_STALE",
+                    "La compra cambió desde que la abriste. Abre el detalle actualizado y revisa tus cambios antes de volver a guardar.");
+        }
         boolean stockAlreadyLoaded = !PurchaseStockEntryService.STATUS_PENDING.equalsIgnoreCase(before.getStockEntryStatus());
 
         request.setId(purchaseId);
@@ -164,6 +174,13 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
                 .collect(Collectors.toMap(PurchaseItem::getId, Function.identity()));
 
         List<PurchaseItem> incomingItems = request.getItems();
+        for (int index = 0; index < incomingItems.size(); index++) {
+            if (incomingItems.get(index) == null) {
+                throw new PurchaseApiException(422, "INVALID_ITEM", "Hay una línea de producto vacía.",
+                        List.of(PurchaseFieldError.builder().path("items[" + index + "]")
+                                .message("Selecciona un producto o quita la línea vacía.").build()));
+            }
+        }
         Map<Long, PurchaseItem> incomingExistingById = incomingItems.stream()
                 .filter(it -> it.getId() != null)
                 .collect(Collectors.toMap(PurchaseItem::getId, Function.identity(), (a, b) -> {
@@ -171,6 +188,9 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
                 }));
 
         validateIncomingItemsBelongToPurchase(currentById, incomingExistingById);
+        if (stockAlreadyLoaded) {
+            lockProductsWithStockChanges(currentById, incomingExistingById, incomingItems);
+        }
 
         int editNumber = purchaseRepository.getNextEditNumber(purchaseId);
         String beforeJson = toJson(before);
@@ -178,11 +198,9 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
         // Cabecera: se actualiza una sola vez. El detalle se corrige por diferencias.
         purchaseRepository.updateHeaderForEdit(request, actor, editReason);
 
-        int nextLine = safeItems(before).stream()
-                .map(PurchaseItem::getLineNumber)
-                .filter(Objects::nonNull)
-                .max(Integer::compareTo)
-                .orElse(0) + 1;
+        // Removed lines still occupy their original number for Kardex and audit.
+        int nextLine = incomingItems.stream().anyMatch(item -> item.getId() == null)
+                ? purchaseRepository.getNextItemLineNumber(purchaseId) : 0;
 
         // 1) Remover ítems que ya no vinieron en el request.
         for (PurchaseItem current : safeItems(before)) {
@@ -216,6 +234,26 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
         }
 
         return after;
+    }
+
+    private void lockProductsWithStockChanges(Map<Long, PurchaseItem> savedItems,
+                                               Map<Long, PurchaseItem> incomingExistingItems,
+                                               List<PurchaseItem> incomingItems) {
+        Set<Long> productIds = new TreeSet<>();
+        for (PurchaseItem saved : savedItems.values()) {
+            PurchaseItem incoming = incomingExistingItems.get(saved.getId());
+            if (saved.getProductId() != null && (incoming == null || hasChangedMoney(incoming.getQuantity(), saved.getQuantity()))) {
+                productIds.add(saved.getProductId());
+            }
+        }
+        for (PurchaseItem incoming : incomingItems) {
+            if (incoming.getId() == null && incoming.getProductId() != null) {
+                productIds.add(incoming.getProductId());
+            }
+        }
+        if (!productIds.isEmpty()) {
+            purchaseRepository.lockStockForEdit(List.copyOf(productIds));
+        }
     }
 
     private void validateIncomingItemsBelongToPurchase(Map<Long, PurchaseItem> currentById,
@@ -283,7 +321,7 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
 
         if (!Objects.equals(current.getProductId(), incoming.getProductId())) {
             throw new PurchaseApiException(422, "PURCHASE_ITEM_PRODUCT_CHANGE_NOT_ALLOWED",
-                    "No se permite cambiar el producto de una línea existente. Quite la línea y agregue otra, siempre que el stock/serial esté libre.",
+                    itemLabel(current) + ": para cambiar el producto, quite esta línea y agregue el código correcto, si el stock permite retirar la línea original.",
                     List.of(PurchaseFieldError.builder()
                             .path(path(itemIndex, "productId"))
                             .message("productId no puede cambiar en una línea existente")
@@ -293,13 +331,15 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
         }
 
         if (manageBySerial) {
-            updateExistingSerialItem(purchaseId, current, incoming, itemIndex, flags);
+            updateExistingSerialItem(purchaseId, current, incoming, itemIndex, flags, stockAlreadyLoaded);
             return;
         }
 
         if (hasChangedMoney(current.getUnitCost(), incoming.getUnitCost())) {
             throw new PurchaseApiException(422, "PURCHASE_ITEM_COST_CHANGE_NOT_ALLOWED",
-                    "Por seguridad, no se permite cambiar el costo unitario de una línea existente. Use ajuste de costo o registre una línea nueva.",
+                    itemLabel(current) + ": costo unitario guardado " + displayDecimal(current.getUnitCost())
+                            + ", solicitado " + displayDecimal(incoming.getUnitCost())
+                            + ". Para usar el costo nuevo, quite la línea original y vuelva a agregar el mismo código, si hay stock para retirar la cantidad original.",
                     List.of(PurchaseFieldError.builder()
                             .path(path(itemIndex, "unitCost"))
                             .message("unitCost no puede cambiar en una línea existente")
@@ -320,8 +360,7 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
             );
         } else if (affectsStock && stockAlreadyLoaded && diff.compareTo(BigDecimal.ZERO) < 0) {
             BigDecimal qtyToReverse = diff.abs();
-            assertStockAvailable(current.getProductId(), qtyToReverse,
-                    "No se puede reducir la cantidad porque el stock actual no alcanza para revertir la diferencia.");
+            assertStockAvailable(current, qtyToReverse, "reducir la cantidad", path(itemIndex, "quantity"));
             stockService.registerOutbound(
                     current.getProductId(),
                     qtyToReverse,
@@ -343,7 +382,8 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
                                           PurchaseItem current,
                                           PurchaseItem incoming,
                                           int itemIndex,
-                                          ProductFlags flags) {
+                                          ProductFlags flags,
+                                          boolean stockAlreadyLoaded) {
         if (nvl(current.getQuantity()).compareTo(nvl(incoming.getQuantity())) != 0) {
             throw new PurchaseApiException(422, "SERIAL_ITEM_QUANTITY_CHANGE_NOT_ALLOWED",
                     "En esta primera versión segura no se permite cambiar la cantidad de una línea serializada existente. Agregue otra línea para nuevos seriales o elimine la línea solo si todos sus seriales están libres.");
@@ -354,14 +394,21 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
                     "No se permite cambiar el costo unitario de una línea serializada existente.");
         }
 
-        int blocked = productSerialUnitRepository.countBlockedSerialUnitsByPurchaseItemId(current.getId());
-        if (blocked > 0) {
-            throw new PurchaseApiException(422, "SERIAL_ITEM_ALREADY_USED",
-                    "No se puede editar esta línea porque uno o más seriales ya fueron vendidos, reservados, usados en contrato o ventanilla.");
-        }
-
         List<PurchaseSerialUnit> currentSerials = current.getSerialUnits() == null ? List.of() : current.getSerialUnits();
         List<PurchaseSerialUnit> incomingSerials = incoming.getSerialUnits() == null ? List.of() : incoming.getSerialUnits();
+        if (!stockAlreadyLoaded && currentSerials.isEmpty()) {
+            validateSerialRulesForItem(incoming, itemIndex, flags, Set.of());
+            assertSerialConflicts(incoming, itemIndex, Set.of());
+            saveExistingSerialItem(purchaseId, current, incoming);
+            productSerialUnitRepository.insertPendingInboundSerialUnits(current.getId(), current.getProductId(), incomingSerials);
+            return;
+        }
+        if (serialsUnchanged(current.getQuantity(), currentSerials, incomingSerials)) {
+            saveExistingSerialItem(purchaseId, current, incoming);
+            return;
+        }
+
+        assertSerialsCanBeChanged(current, "editar", path(itemIndex, "serialUnits"));
 
         if (currentSerials.size() != incomingSerials.size()) {
             throw new PurchaseApiException(422, "SERIAL_COUNT_CHANGE_NOT_ALLOWED",
@@ -389,17 +436,39 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
         validateSerialRulesForItem(incoming, itemIndex, flags, currentSerialIds);
         assertSerialConflicts(incoming, itemIndex, currentSerialIds);
 
-        incoming.setId(current.getId());
-        incoming.setPurchaseId(purchaseId);
-        incoming.setProductId(current.getProductId());
-        incoming.setLineNumber(current.getLineNumber());
-        purchaseRepository.updateItemForEdit(purchaseId, incoming);
+        saveExistingSerialItem(purchaseId, current, incoming);
 
         for (PurchaseSerialUnit u : incomingSerials) {
             u.setPurchaseItemId(current.getId());
             u.setProductId(current.getProductId());
             productSerialUnitRepository.updateInboundSerialUnit(u);
         }
+    }
+
+    private void saveExistingSerialItem(Long purchaseId, PurchaseItem current, PurchaseItem incoming) {
+        incoming.setPurchaseId(purchaseId);
+        incoming.setLineNumber(current.getLineNumber());
+        purchaseRepository.updateItemForEdit(purchaseId, incoming);
+    }
+
+    private static boolean serialsUnchanged(BigDecimal quantity, List<PurchaseSerialUnit> original,
+                                            List<PurchaseSerialUnit> incoming) {
+        if (original.isEmpty() || original.size() != incoming.size()
+                || nvl(quantity).compareTo(BigDecimal.valueOf(original.size())) != 0) {
+            return false;
+        }
+        Map<Long, List<Object>> remaining = new HashMap<>();
+        for (PurchaseSerialUnit unit : original) {
+            if (unit == null || unit.getId() == null || remaining.put(unit.getId(), serialIdentity(unit)) != null) {
+                return false;
+            }
+        }
+        for (PurchaseSerialUnit unit : incoming) {
+            if (unit == null || !serialIdentity(unit).equals(remaining.remove(unit.getId()))) {
+                return false;
+            }
+        }
+        return remaining.isEmpty();
     }
 
     private void removeExistingItem(Long purchaseId,
@@ -410,18 +479,14 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
         ProductFlags flags = getFlagsOrThrow(current.getProductId(), -1);
         boolean affectsStock = Boolean.TRUE.equals(flags.getAffectsStock());
         boolean manageBySerial = Boolean.TRUE.equals(flags.getManageBySerial());
+        String removedPath = "removedItems[" + current.getId() + "]";
 
         if (manageBySerial) {
-            int blocked = productSerialUnitRepository.countBlockedSerialUnitsByPurchaseItemId(current.getId());
-            if (blocked > 0) {
-                throw new PurchaseApiException(422, "SERIAL_ITEM_ALREADY_USED",
-                        "No se puede quitar una línea serializada porque uno o más seriales ya fueron vendidos, reservados, usados en contrato o ventanilla.");
-            }
+            assertSerialsCanBeChanged(current, "quitar", removedPath + ".serialUnits");
         }
 
         if (affectsStock && stockAlreadyLoaded) {
-            assertStockAvailable(current.getProductId(), current.getQuantity(),
-                    "No se puede quitar el ítem porque el stock actual no alcanza para revertir la cantidad ingresada por la compra.");
+            assertStockAvailable(current, current.getQuantity(), "quitar la línea", removedPath + ".quantity");
             stockService.registerOutbound(
                     current.getProductId(),
                     current.getQuantity(),
@@ -592,11 +657,44 @@ public class UpdatePurchaseService implements UpdatePurchaseUseCase, RecoverPurc
                                 .build())));
     }
 
-    private void assertStockAvailable(Long productId, BigDecimal quantity, String message) {
-        BigDecimal stockOnHand = purchaseRepository.findStockOnHand(productId);
-        if (stockOnHand.compareTo(nvl(quantity)) < 0) {
-            throw new PurchaseApiException(422, "INSUFFICIENT_STOCK_FOR_PURCHASE_EDIT", message);
+    private void assertStockAvailable(PurchaseItem item, BigDecimal quantity, String action, String fieldPath) {
+        var stock = purchaseRepository.findStockForEdit(item.getProductId());
+        BigDecimal available = stock.available();
+        if (available.compareTo(nvl(quantity)) < 0) {
+            throw new PurchaseApiException(422, "INSUFFICIENT_STOCK_FOR_PURCHASE_EDIT",
+                    itemLabel(item) + ": para " + action + " se deben retirar " + displayDecimal(quantity)
+                            + " unidades. El stock físico actual es " + displayDecimal(stock.onHand())
+                            + ", con " + displayDecimal(stock.reserved()) + " reservadas y " + displayDecimal(available)
+                            + " disponibles. Conserve la línea o reduzca solo las unidades disponibles.",
+                    List.of(PurchaseFieldError.builder().path(fieldPath).value(quantity).expected(available)
+                            .message("Unidades a retirar y unidades disponibles para el retiro").build()));
         }
+    }
+
+    private void assertSerialsCanBeChanged(PurchaseItem item, String action, String fieldPath) {
+        int blocked = productSerialUnitRepository.countBlockedSerialUnitsByPurchaseItemId(item.getId());
+        if (blocked > 0) {
+            var statuses = Optional.ofNullable(item.getSerialUnits()).orElse(List.of()).stream()
+                    .map(PurchaseSerialUnit::getStatus)
+                    .filter(Objects::nonNull)
+                    .filter(status -> !Set.of("EN_ALMACEN", "PENDIENTE_INGRESO").contains(status))
+                    .distinct().toList();
+            String knownStates = statuses.isEmpty() ? "" : " Estados de las series en esta línea: " + String.join(", ", statuses) + ".";
+            throw new PurchaseApiException(422, "SERIAL_ITEM_ALREADY_USED",
+                    itemLabel(item) + ": no se puede " + action + " esta línea. Series no disponibles: " + blocked
+                            + "." + knownStates + " Consulte los vínculos de las series en el detalle de la compra.",
+                    List.of(PurchaseFieldError.builder().path(fieldPath).value(blocked)
+                            .message("Cantidad de series no disponibles").build()));
+        }
+    }
+
+    private static String itemLabel(PurchaseItem item) {
+        String sku = item.getProduct() == null ? null : item.getProduct().getSku();
+        return "Línea " + item.getLineNumber() + " · " + (notBlank(sku) ? sku : item.getDescription());
+    }
+
+    private static String displayDecimal(BigDecimal value) {
+        return nvl(value).stripTrailingZeros().toPlainString();
     }
 
     private String toJson(Purchase purchase) {

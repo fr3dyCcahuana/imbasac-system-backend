@@ -10,13 +10,25 @@ import com.paulfernandosr.possystembackend.user.domain.*;
 import com.paulfernandosr.possystembackend.user.domain.port.output.UserRepository;
 import com.paulfernandosr.possystembackend.trustedclient.*;
 import com.paulfernandosr.possystembackend.security.application.LoginService;
+import com.paulfernandosr.possystembackend.accessaudit.application.AccessAuditService;
+import com.paulfernandosr.possystembackend.common.infrastructure.GlobalExceptionHandler;
+import com.paulfernandosr.possystembackend.security.infrastructure.adapter.input.AuthRestController;
+import com.paulfernandosr.possystembackend.security.infrastructure.adapter.output.SpringAuthenticationAdapter;
 import com.paulfernandosr.possystembackend.security.domain.port.output.*;
 import org.junit.jupiter.api.*;
+import org.springframework.context.MessageSource;
+import org.springframework.http.MediaType;
+import org.springframework.security.authentication.ProviderManager;
+import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.*;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class CertificatePolicyIntegrationTest {
     private final DevicePolicyRepository policies=mock(DevicePolicyRepository.class);
@@ -57,11 +69,25 @@ class CertificatePolicyIntegrationTest {
         assertThatThrownBy(()->policy.checkUsername("client")).isInstanceOf(DevicePolicyException.class);
         verify(control,never()).rejectUnauthorizedDevice(any(),any(),any(),any());
     }
-    @Test void incorrectPasswordCannotAssignStrikeToNamedVictim() {
-        var credentials=mock(AuthenticationPort.class);var tokens=mock(TokenGenerationPort.class);var sessions=mock(SessionRepository.class);
-        var login=new LoginService(credentials,tokens,sessions,users,policy);
-        assertThatThrownBy(()->login.login("client","incorrect")).isInstanceOf(RuntimeException.class);
-        verifyNoInteractions(control,certificates,resolver,sessions,tokens);
+    @Test void incorrectPasswordReturnsUnauthorizedBeforeCheckingThePresentedPc() throws Exception {
+        var encoder = new BCryptPasswordEncoder(4);
+        var account = org.springframework.security.core.userdetails.User.withUsername("client")
+                .password(encoder.encode("correct-test-password")).authorities("CLIENTE").build();
+        var provider = new DaoAuthenticationProvider();
+        provider.setUserDetailsService(username -> account);
+        provider.setPasswordEncoder(encoder);
+        var credentials = new SpringAuthenticationAdapter(new ProviderManager(provider));
+        var tokens = mock(TokenGenerationPort.class);
+        var sessions = mock(SessionRepository.class);
+        var login = new LoginService(credentials, tokens, sessions, users, policy);
+        var controller = new AuthRestController(login, null, null, mock(AccessAuditService.class));
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new GlobalExceptionHandler(mock(MessageSource.class))).build();
+        mvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"client\",\"password\":\"incorrect\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401));
+        verifyNoInteractions(control, certificates, resolver, sessions, tokens);
     }
     @Test void onlyCredentialVerifiedLoginWithTrustedProxyCanRecordStrike() {
         UUID attempt=UUID.randomUUID();when(resolver.current()).thenReturn(new TrustedClientContext(true,"203.0.113.7",attempt,"NONE",null));

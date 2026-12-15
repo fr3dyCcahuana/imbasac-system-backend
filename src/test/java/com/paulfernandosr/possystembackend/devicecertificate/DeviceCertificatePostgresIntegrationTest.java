@@ -327,6 +327,48 @@ class DeviceCertificatePostgresIntegrationTest {
         assertThat(certificates.isRegisteredForUser(1,certificate)).isTrue();assertThat(certificates.isRegisteredForUser(2,certificate)).isFalse();
         assertThat(certificates.isRegisteredForUser(1,null)).isFalse();
     }
+    @Test void firstLoginFromAnotherUsersApprovedLaptopRecordsStrikeOnlyForTheLoginAccount() throws Exception {
+        migrate("20261107_individual_device_policy.sql");
+        UUID laptopA = newDevice();
+        X509Certificate certificateA = leaf(laptopA);
+        register(laptopA, certificateA);
+        approve(laptopA);
+        control.bind(1, laptopA, "admin", reason);
+
+        UUID laptopB = newDevice();
+        X509Certificate certificateB = TestCertificates.leaf(otherKeys, issuer, issuerKeys.getPrivate(), laptopB, true, true);
+        certificates.enroll(new RegisterEnrollment(laptopB, TestCertificates.csr(otherKeys)), "admin");
+        certificates.importCertificate(new ImportCertificate(laptopB, TestCertificates.pem(certificateB), reason), "admin");
+        approve(laptopB);
+        control.bind(2, laptopB, "admin", reason);
+
+        var access = new AccessControlService(control, true, 3, 60, true, true, certificates);
+        access.setCertificateRequired(1, true, "admin", reason);
+        access.setCertificateRequired(2, true, "admin", reason);
+        var accountY = User.builder().id(2L).username("cliente_dos").role(user.getRole()).enabled(true).build();
+        var users = mock(com.paulfernandosr.possystembackend.user.domain.port.output.UserRepository.class);
+        when(users.findByUsername("cliente_dos")).thenReturn(Optional.of(accountY));
+        var credentials = mock(com.paulfernandosr.possystembackend.security.domain.port.output.AuthenticationPort.class);
+        when(credentials.authenticate("cliente_dos", "correct-test-password")).thenReturn(true);
+        var policy = new DeviceAccessPolicyService(new PostgresDevicePolicyRepository(client), users, true, certificates, access, transport);
+        org.springframework.test.util.ReflectionTestUtils.setField(policy, "individualEnabled", true);
+        var sessions = mock(com.paulfernandosr.possystembackend.security.domain.port.output.SessionRepository.class);
+        var tokens = mock(com.paulfernandosr.possystembackend.security.domain.port.output.TokenGenerationPort.class);
+        var login = new com.paulfernandosr.possystembackend.security.application.LoginService(credentials, tokens, sessions, users, policy, guard);
+
+        presented(null, certificateA);
+        assertThatThrownBy(() -> login.login("cliente_dos", "correct-test-password"))
+                .isInstanceOfSatisfying(AccessControlException.class, error ->
+                        assertThat(error.getCode()).isEqualTo(AccessControlException.Code.ACCESS_DEVICE_NOT_AUTHORIZED));
+        verifyNoInteractions(sessions, tokens);
+        assertThat(control.user(2).strikes()).isEqualTo(1);
+        assertThat(control.strikes(2, 0, 25).items()).singleElement().satisfies(strike -> {
+            assertThat(strike.userId()).isEqualTo(2L);
+            assertThat(strike.deviceId()).isEqualTo(laptopA);
+        });
+        assertThat(control.user(1).strikes()).isZero();
+        assertThat(control.strikes(1, 0, 25).items()).isEmpty();
+    }
     @Test void absentOrUntrustedCertificateTransportCannotPresentADevice() throws Exception {
         UUID device=newDevice();X509Certificate certificate=leaf(device);register(device,certificate);approve(device);
         when(transport.current()).thenReturn(new TrustedClientContext(false,"198.51.100.12",UUID.randomUUID(),"SUCCESS",certificate));
